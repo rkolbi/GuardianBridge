@@ -17,11 +17,12 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-// GuardianBridge - api_get_nodes.php (v1.4.0)
+// GuardianBridge - api_get_nodes.php (v1.6.0)
 
 header('Content-Type: application/json');
 require_once __DIR__ . '/../db.php';
-session_start();
+require_once __DIR__ . '/../gb_session.php';
+gb_session_start();
 $gb_perf_start = microtime(true);
 register_shutdown_function(function () use ($gb_perf_start) {
     $elapsed_ms = (microtime(true) - $gb_perf_start) * 1000;
@@ -204,6 +205,28 @@ $subscribers = ($include_all && is_array($all_subscribers))
     ? $all_subscribers
     : gb_load_subscribers_by_ids(array_keys($required_subscriber_ids));
 
+// Per-SOS details for operator screens: drill flag, who acknowledged / is responding (by name).
+function gb_sos_people_names(array $ids, array $subscribers) {
+    $names = [];
+    foreach ($ids as $id) {
+        $sub = $subscribers[$id] ?? [];
+        $label = trim((string)($sub['full_name'] ?? '')) ?: trim((string)($sub['name'] ?? '')) ?: $id;
+        $names[] = $label;
+    }
+    return $names;
+}
+function gb_sos_extra_fields($sos, array $subscribers) {
+    if (!is_array($sos)) {
+        return ['sos_drill' => false, 'sos_acknowledged_names' => [], 'sos_responding_names' => [], 'sos_escalated_no_ack' => false];
+    }
+    return [
+        'sos_drill' => !empty($sos['drill']),
+        'sos_acknowledged_names' => gb_sos_people_names((array)($sos['acknowledged_by'] ?? []), $subscribers),
+        'sos_responding_names' => gb_sos_people_names((array)($sos['responding_list'] ?? []), $subscribers),
+        'sos_escalated_no_ack' => !empty($sos['escalated_no_ack']),
+    ];
+}
+
 $output_nodes = [];
 $seen_node_ids = [];
 if (is_array($node_statuses)) {
@@ -215,6 +238,7 @@ if (is_array($node_statuses)) {
         $sos_message_payload = '';
         $sos_from_log = null;
         $sos_timestamp = null;
+        $sos_event = null;
 
         foreach ($active_sos_events as $sos) {
             if ($node_id === ($sos['node_id'] ?? null)) {
@@ -222,6 +246,7 @@ if (is_array($node_statuses)) {
                 $sos_message_payload = $sos['message_payload'] ?? '';
                 $sos_from_log = $sos['sos_type'] ?? null;
                 $sos_timestamp = $sos['timestamp'] ?? null;
+                $sos_event = $sos;
                 break;
             }
             if (!empty($sos['responding_set'][$node_id])) {
@@ -272,7 +297,7 @@ if (is_array($node_statuses)) {
             'sos_role' => $sos_role,
             'sos_parent' => $sos_parent,
             'sos_message_payload' => $sos_message_payload
-        ];
+        ] + gb_sos_extra_fields($sos_event, $subscribers);
         $output_nodes[] = $node_info;
         $seen_node_ids[$node_id] = true;
     }
@@ -323,7 +348,7 @@ if (is_array($active_sos_events)) {
                 'sos_role' => 'SENDER',
                 'sos_parent' => null,
                 'sos_message_payload' => $sos['message_payload'] ?? ''
-            ];
+            ] + gb_sos_extra_fields($sos, $subscribers);
             $seen_node_ids[$sos_node_id] = true;
         }
 

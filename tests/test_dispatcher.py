@@ -110,11 +110,17 @@ class DispatcherTests(unittest.TestCase):
         self.dispatcher.settings.WEATHER_CURRENT_FILE = os.path.join(self.temp_dir.name, "weather_current.json")
         self.dispatcher.settings.WEATHER_FORECAST_FILE = os.path.join(self.temp_dir.name, "weather_forecast.json")
         self.dispatcher.settings.WEATHER_ALERTS_FILE = os.path.join(self.temp_dir.name, "nws_alerts.json")
+        self.dispatcher.settings.SAME_ALERTS_FILE = os.path.join(self.temp_dir.name, "same_alerts.json")
+        self.dispatcher.settings.SAME_RECEIVER_STATUS_FILE = os.path.join(self.temp_dir.name, "same_receiver_status.json")
         self.dispatcher.settings.DISPATCHER_STATE_FILE = os.path.join(self.temp_dir.name, "dispatcher_state.json")
         self.dispatcher.settings.DISPATCHER_STATUS_FILE = os.path.join(self.temp_dir.name, "dispatcher_status.json")
         self.dispatcher.settings.DISPATCHER_JOBS_FILE = os.path.join(self.temp_dir.name, "dispatcher_jobs.json")
         self.dispatcher.settings.FAILED_DM_QUEUE_FILE = os.path.join(self.temp_dir.name, "failed_dm_queue.json")
         self.dispatcher.settings.EMAIL_BLOCKLIST_FILE = os.path.join(self.temp_dir.name, "email_blocklist.json")
+        self.dispatcher.settings.EMAIL_STATUS_FILE = os.path.join(self.temp_dir.name, "email_status.json")
+        self.dispatcher.settings.EMAIL_PROCESSOR_LASTRUN_FILE = os.path.join(self.temp_dir.name, "email_processor.lastrun")
+        self.dispatcher.settings.JOIN_KIT_FILE = os.path.join(self.temp_dir.name, "join_kit.json")
+        self.dispatcher.settings.JOIN_QR_FILE = os.path.join(self.temp_dir.name, "join_qr.svg")
         self.dispatcher.settings.BASE_DIR = self.temp_dir.name
         self.dispatcher.settings.AUTO_BACKUP_DIR = os.path.join(self.temp_dir.name, "AutoBackUp")
         self.dispatcher.settings.WEATHER_UPDATE_INTERVAL_MINS = 30
@@ -123,6 +129,12 @@ class DispatcherTests(unittest.TestCase):
         self.dispatcher.settings.SOS_CHECKIN_INTERVAL_MINS = 5
         self.dispatcher.settings.SOS_CHECKIN_MAX_ATTEMPTS = 3
         self.dispatcher.settings.TEMP_GROUP_TTL_DAYS = 14
+        self.dispatcher.settings.SOS_RESPONDER_STALE_HOURS = 0  # reachability tested separately
+        self.dispatcher.settings.SOS_DRILL_MAX_MINS = 30
+        self.dispatcher.settings.WELFARE_REMIND_MINS = 30
+        self.dispatcher.settings.WELFARE_AUTO_CLOSE_HOURS = 24
+        with self.dispatcher.core.node_last_heard_cache_lock:
+            self.dispatcher.core.node_last_heard_cache.clear()
         self.dispatcher.settings.FORECAST_SEND_TIMES = ["07:00", "19:00"]
 
         os.makedirs(self.dispatcher.settings.AUTO_BACKUP_DIR, exist_ok=True)
@@ -375,7 +387,7 @@ class DispatcherTests(unittest.TestCase):
         self.dispatcher.gb_db.insert_sos_log(entry)
 
         broadcasts = []
-        self.dispatcher.sos.broadcast_to_subscribers = lambda msg, key: broadcasts.append((msg, key))
+        self.dispatcher.sos.broadcast_to_subscribers = lambda msg, key, **kwargs: broadcasts.append((msg, key))
         self.dispatcher.sos.send_meshtastic_message = lambda *args, **kwargs: None
 
         self.dispatcher.sos.handle_active_sos_tasks(now)
@@ -453,7 +465,7 @@ class DispatcherTests(unittest.TestCase):
             json.dump({"temperature_f": 70, "humidity": 50}, f)
 
         sent = []
-        self.dispatcher.weather.broadcast_to_subscribers = lambda msg, key: sent.append((msg, key))
+        self.dispatcher.weather.broadcast_to_subscribers = lambda msg, key, **kwargs: sent.append((msg, key))
         self.dispatcher.weather.handle_periodic_weather_broadcasts(now, initial_broadcast=True)
 
         self.assertTrue(sent)
@@ -476,7 +488,7 @@ class DispatcherTests(unittest.TestCase):
             json.dump({"periods": [period]}, f)
 
         sent = []
-        self.dispatcher.weather.broadcast_to_subscribers = lambda msg, key: sent.append((msg, key))
+        self.dispatcher.weather.broadcast_to_subscribers = lambda msg, key, **kwargs: sent.append((msg, key))
         self.dispatcher.weather.handle_daily_forecasts(now)
 
         key = f"forecast_{time_str}_sent_date"
@@ -729,6 +741,63 @@ class DispatcherTests(unittest.TestCase):
         snapshot = self.dispatcher.core.get_latency_metric_snapshots()["send_queue_wait_ms"]
         self.assertEqual(snapshot["count"], 1)
         self.assertIsNotNone(snapshot["p95_ms"])
+
+    def test_send_wait_excludes_deliberate_radio_pacing(self):
+        """A message queued behind a long one waits for the channel on purpose: not 'slow'."""
+        core = self.dispatcher.core
+        core.latency_metrics["send_queue_wait_ms"].clear()
+        sent = []
+        core.iface = type("Iface", (), {"sendText": lambda _self, **kw: sent.append(kw), "localNode": None})()
+        self.addCleanup(setattr, core, "iface", None)
+        original_min_send = core.MIN_SEND_INTERVAL_SECONDS
+        core.MIN_SEND_INTERVAL_SECONDS = 0.0
+        self.addCleanup(setattr, core, "MIN_SEND_INTERVAL_SECONDS", original_min_send)
+        now_paced = core.paced_seconds()
+        core.send_queue.put({
+            "text": "admin notice", "destinationId": "!node03",
+            "_queued_at": time.time() - 18.0,      # waited 18 s in all ...
+            "_paced_mark": now_paced - 17.5,       # ... 17.5 s of it while the channel was busy
+            "_warn_queue_wait": True,
+        })
+        core.send_queue.put(None)
+        self.dispatcher.messaging.sender_thread_worker()
+        snapshot = core.get_latency_metric_snapshots()["send_queue_wait_ms"]
+        self.assertEqual(snapshot["count"], 1)
+        self.assertLess(snapshot["max_ms"], 1500)   # ~0.5 s of real waiting, not 18 s
+        self.assertGreater(snapshot["max_ms"], 300)
+        self.assertTrue(sent)
+        self.assertNotIn("_paced_mark", sent[0])    # internal keys never reach the radio library
+
+    def test_pacing_time_is_counted_while_it_runs(self):
+        core = self.dispatcher.core
+        before = core.paced_seconds()
+        core.pacing_started()
+        time.sleep(0.05)
+        during = core.paced_seconds()
+        core.pacing_finished()
+        after = core.paced_seconds()
+        self.assertGreaterEqual(during - before, 0.04)
+        self.assertGreaterEqual(after, during)
+        self.assertAlmostEqual(core.paced_seconds(), after, places=6)  # stopped counting
+
+    def test_send_wait_warning_needs_several_messages(self):
+        core = self.dispatcher.core
+        core.iface = None
+
+        def alert_codes():
+            core.update_dispatcher_status()
+            payload = core.load_json(self.dispatcher.settings.DISPATCHER_STATUS_FILE)
+            return {a.get("code"): a.get("message") for a in payload.get("alerts", [])}
+
+        core.latency_metrics["send_queue_wait_ms"].clear()
+        core.record_latency_sample("send_queue_wait_ms", 17807.9)  # one long wait after a restart
+        self.assertNotIn("send_queue_wait_high", alert_codes())
+        for _ in range(4):
+            core.record_latency_sample("send_queue_wait_ms", 9000)
+        codes = alert_codes()
+        self.assertIn("send_queue_wait_high", codes)
+        self.assertIn("not counting normal radio pacing", codes["send_queue_wait_high"])
+        core.latency_metrics["send_queue_wait_ms"].clear()
 
     def test_update_dispatcher_status_includes_alert_metrics(self):
         self.dispatcher.gb_db.enqueue_command_job(

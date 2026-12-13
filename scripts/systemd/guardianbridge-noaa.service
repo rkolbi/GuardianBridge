@@ -1,0 +1,22 @@
+# NOAA Weather Radio (SAME) receiver for GuardianBridge.
+# Decodes weather alerts from an RTL-SDR dongle so they reach the mesh without internet.
+# Safe to run with no dongle attached: it waits and starts listening when one is plugged in.
+[Unit]
+Description=GuardianBridge NOAA Weather Radio receiver
+After=local-fs.target
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/opt/GuardianBridge/.venv/bin/python /opt/GuardianBridge/noaa_same_receiver.py
+WorkingDirectory=/opt/GuardianBridge
+User=meshweather
+# RTL-SDR dongles are owned by group plugdev (udev rule).
+SupplementaryGroups=plugdev
+UMask=002
+Restart=always
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

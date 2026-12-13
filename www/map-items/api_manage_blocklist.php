@@ -1,7 +1,8 @@
 <?php
 // GuardianBridge - api_manage_blocklist.php
 
-session_start();
+require_once __DIR__ . '/../gb_session.php';
+gb_session_start();
 header('Content-Type: application/json');
 
 // --- Security Gate ---

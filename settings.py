@@ -52,12 +52,14 @@ LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
 # Human-readable server identity used in mesh command responses and UI context.
 SERVER_NAME = (os.getenv("SERVER_NAME", "GuardianBridge") or "GuardianBridge").strip()
 # Server software version string used in mesh command responses.
-SERVER_VERSION = (os.getenv("SERVER_VERSION", "v1.4.0") or "v1.4.0").strip()
+SERVER_VERSION = (os.getenv("SERVER_VERSION", "v1.6.0") or "v1.6.0").strip()
 
 # --- Meshtastic Interface Settings ---
 # Serial port where the Meshtastic device is connected (e.g., "/dev/ttyUSB0" on Linux).
 # If not set, the Meshtastic library will attempt to auto-detect.
-MESHTASTIC_PORT = os.getenv("MESHTASTIC_PORT", None)
+MESHTASTIC_PORT = (os.getenv("MESHTASTIC_PORT") or "").strip()
+if MESHTASTIC_PORT.lower() in ("", "none", "auto"):
+    MESHTASTIC_PORT = None  # let the meshtastic library auto-detect
 # Max bytes for a single Meshtastic text message payload (conservative default).
 MAX_MESH_TEXT_LEN = _getenv_int("MAX_MESH_TEXT_LEN", 180)
 
@@ -193,6 +195,8 @@ SOS_EMAIL_ENABLED = os.getenv("SOS_EMAIL_ENABLED", 'False').lower() in ('true', 
 SOSM_EMAIL_ENABLED = os.getenv("SOSM_EMAIL_ENABLED", 'False').lower() in ('true', '1', 't')
 SOSF_EMAIL_ENABLED = os.getenv("SOSF_EMAIL_ENABLED", 'False').lower() in ('true', '1', 't')
 SOSP_EMAIL_ENABLED = os.getenv("SOSP_EMAIL_ENABLED", 'False').lower() in ('true', '1', 't')
+# Treat SOS/SOSM/SOSF/SOSP sent on the public channel (not a DM to the gateway) as a real SOS.
+PUBLIC_CHANNEL_SOS_ENABLED = os.getenv("PUBLIC_CHANNEL_SOS_ENABLED", 'False').strip().lower() in ('true', '1', 't', 'yes')
 # Lists of email addresses to receive notifications for different SOS types.
 SOS_EMAIL_RECIPIENTS = [email.strip() for email in os.getenv("SOS_EMAIL_RECIPIENTS", "").split(',') if email.strip()]
 SOSM_EMAIL_RECIPIENTS = [email.strip() for email in os.getenv("SOSM_EMAIL_RECIPIENTS", "").split(',') if email.strip()]
@@ -210,3 +214,88 @@ SOS_CHECKIN_MAX_ATTEMPTS = _getenv_int("SOS_CHECKIN_MAX_ATTEMPTS", 3)
 TEMP_GROUP_TTL_DAYS = _getenv_int("TEMP_GROUP_TTL_DAYS", 14)
 # Automatic DB backup interval in hours (0 disables periodic backups).
 AUTO_BACKUP_INTERVAL_HOURS = _getenv_int("AUTO_BACKUP_INTERVAL_HOURS", 6)
+# Number of automatic DB backups to keep in AUTO_BACKUP_DIR (oldest are deleted). 0 = keep all.
+AUTO_BACKUP_KEEP = _getenv_int("AUTO_BACKUP_KEEP", 56)
+# Consecutive radio send failures (serial/IO errors) before the dispatcher exits so systemd restarts it.
+RADIO_MAX_CONSECUTIVE_SEND_FAILURES = _getenv_int("RADIO_MAX_CONSECUTIVE_SEND_FAILURES", 5)
+
+# --- NOAA WEATHER RADIO (RTL-SDR) ---
+# Decode NOAA Weather Radio SAME alerts when an RTL-SDR dongle is attached (works without internet).
+NOAA_SDR_ENABLED = (os.getenv("NOAA_SDR_ENABLED") or 'True').strip().lower() in ('true', '1', 't', 'yes')
+# NOAA Weather Radio frequency in MHz (162.400-162.550). Blank = scan and use the strongest station.
+NOAA_FREQUENCY_MHZ = (os.getenv("NOAA_FREQUENCY_MHZ") or "").strip()
+# auto = scan and use the strongest station; manual = always NOAA_FREQUENCY_MHZ.
+# Unset: manual if a frequency is given, otherwise auto (older installs).
+NOAA_FREQUENCY_MODE = (os.getenv("NOAA_FREQUENCY_MODE") or ("manual" if NOAA_FREQUENCY_MHZ else "auto")).strip().lower()
+# MAP "Scan now" creates this file; the receiver scans all channels and removes it.
+NOAA_SCAN_REQUEST_FILE = os.path.join(DATA_DIR, "noaa_scan_request")
+# Comma-separated SAME/FIPS location codes to accept (e.g. 019163). Blank = accept every alert heard.
+SAME_FIPS_CODES = [c.strip() for c in os.getenv("SAME_FIPS_CODES", "").split(",") if c.strip()]
+NOAA_SDR_GAIN = (os.getenv("NOAA_SDR_GAIN") or "").strip()  # blank = automatic gain
+NOAA_SDR_PPM = _getenv_int("NOAA_SDR_PPM", 0)
+SAME_ALERTS_FILE = os.path.join(DATA_DIR, "same_alerts.json")
+SAME_RECEIVER_STATUS_FILE = os.path.join(DATA_DIR, "same_receiver_status.json")
+# Live station audio for the MAP/MOP "Weather radio" button (noaa_audio.py). Off = the receiver
+# pipes rtl_fm straight into the decoder exactly as before.
+NOAA_AUDIO_ENABLED = (os.getenv("NOAA_AUDIO_ENABLED") or 'True').strip().lower() in ('true', '1', 't', 'yes')
+# Warn when the receiver hears only static (antenna down): see noaa_audio.SignalMonitor.
+NOAA_SIGNAL_CHECK = (os.getenv("NOAA_SIGNAL_CHECK") or 'True').strip().lower() in ('true', '1', 't', 'yes')
+NOAA_AUDIO_SOCKET = os.path.join(DATA_DIR, "noaa_audio.sock")
+
+# --- ADMIN NOTIFICATIONS & CONNECTIVITY ---
+# Extra email addresses for admin notifications (ADMIN-tagged subscribers with an email are always included).
+ADMIN_ALERT_EMAILS = [e.strip() for e in os.getenv("ADMIN_ALERT_EMAILS", "").split(",") if e.strip()]
+# Daily "gateway OK" summary to admins (HH:MM, 24h). Blank = 08:00; "off" disables.
+ADMIN_HEARTBEAT_TIME = (os.getenv("ADMIN_HEARTBEAT_TIME") or "08:00").strip()
+if ADMIN_HEARTBEAT_TIME.lower() in ("off", "none", "disabled", "0"):
+    ADMIN_HEARTBEAT_TIME = ""
+# Minimum minutes between repeats of the same admin notification.
+ADMIN_ALERT_COOLDOWN_MINS = _getenv_int("ADMIN_ALERT_COOLDOWN_MINS", 30)
+# Internet is reported down only after this many minutes of failed checks (rides out brief Starlink drops),
+# and reported restored after this many minutes of successful checks.
+INTERNET_DOWN_AFTER_MINS = _getenv_int("INTERNET_DOWN_AFTER_MINS", 10)
+INTERNET_UP_AFTER_MINS = _getenv_int("INTERNET_UP_AFTER_MINS", 3)
+# Warn admins when free disk space on the data drive falls below this percentage.
+DISK_FREE_WARN_PERCENT = _getenv_int("DISK_FREE_WARN_PERCENT", 5)
+# Where scripts/copy_backups_to_usb.py stores off-disk backup copies.
+EXTERNAL_BACKUP_DIR = (os.getenv("EXTERNAL_BACKUP_DIR", "/mnt/USB/GuardianBridge-backups") or "").strip()
+
+# --- SOS RESPONDER REACHABILITY, DRILLS, WELFARE CHECKS ---
+# A responder whose radio has not been heard for this many hours counts as unreachable.
+# If every responder for an SOS is unreachable, the SOS goes to all responders and admins
+# and network-wide immediately instead of waiting for the ACK timeout. 0 disables.
+SOS_RESPONDER_STALE_HOURS = _getenv_int("SOS_RESPONDER_STALE_HOURS", 6)
+# "SOS TEST" drills by admins end automatically after this many minutes.
+SOS_DRILL_MAX_MINS = _getenv_int("SOS_DRILL_MAX_MINS", 30)
+# Welfare check: remind people who have not answered after this many minutes (0 = no reminder).
+WELFARE_REMIND_MINS = _getenv_int("WELFARE_REMIND_MINS", 30)
+# Welfare checks close automatically after this many hours.
+WELFARE_AUTO_CLOSE_HOURS = _getenv_int("WELFARE_AUTO_CLOSE_HOURS", 24)
+
+# --- COMMUNITY STOCK (offer, request, reserve and hand over supplies over the mesh) ---
+STOCK_ENABLED = (os.getenv("STOCK_ENABLED", "True") or "True").strip().lower() in ("true", "1", "t", "yes")
+# A reservation is held this long; then the item is available again.
+STOCK_RESERVE_HOURS = max(1, _getenv_int("STOCK_RESERVE_HOURS", 4))
+# How long an offer is listed when the member does not say (they can give e.g. 8h, 2d, tonight).
+STOCK_OFFER_HOURS = max(1, _getenv_int("STOCK_OFFER_HOURS", 24))
+# How long a request ("need") stays open when the member does not say.
+STOCK_NEED_HOURS = max(1, _getenv_int("STOCK_NEED_HOURS", 72))
+# Borrowed items are due back this many days after pickup.
+STOCK_BORROW_DAYS = max(1, _getenv_int("STOCK_BORROW_DAYS", 7))
+# Stock mode (after sending STOCK) ends after this many idle minutes.
+STOCK_MODE_TIMEOUT_MINUTES = max(1, _getenv_int("STOCK_MODE_TIMEOUT_MINUTES", 10))
+# Words that may not be offered or requested (comma-separated, e.g. "firearm, ammunition").
+STOCK_RESTRICTED_WORDS = [w.strip().lower() for w in (os.getenv("STOCK_RESTRICTED_WORDS", "") or "").split(",") if w.strip()]
+
+# --- RADIO RECEIVE CHECK ---
+# If the gateway has heard nothing from any other radio for this many hours, it sends an
+# invisible test ping to up to 2 subscribers' radios; if none answers within 10 minutes,
+# admins are told the radio may be deaf (antenna or radio fault). 0 disables.
+RADIO_SILENT_PROBE_HOURS = _getenv_int("RADIO_SILENT_PROBE_HOURS", 2)
+
+# Join kit for new users (written by the dispatcher, shown in MAP > Join Kit).
+JOIN_KIT_FILE = os.path.join(DATA_DIR, "join_kit.json")
+JOIN_QR_FILE = os.path.join(DATA_DIR, "join_qr.svg")
+
+# Result of the last email send/receive attempts (written by email_processor.py).
+EMAIL_STATUS_FILE = os.path.join(DATA_DIR, "email_status.json")

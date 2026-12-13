@@ -1,9 +1,11 @@
 import logging
+from queue import Empty
 import os
 import re
 import random
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime
 from typing import Any, Callable, Optional, Tuple
@@ -22,7 +24,19 @@ from .sos import (
     handle_sos_clear,
     handle_sos_responding,
 )
-from .weather import get_current_forecast_message
+from .weather import (
+    current_weather_line,
+    get_current_forecast_message,
+    load_active_alert_headlines,
+    suppress_alerts_for,
+    unsuppress_alerts_for,
+)
+from .welfare import cmd_welfare, intercept_help as welfare_intercept_help, start_welfare_check, end_welfare_check
+from .stock import cmd_stock, admin_action as stock_admin_action, enabled as stock_enabled
+
+# "stock offer/water/share" must reach the stock handler whole (the generic parser would
+# split at the first "/" and read "stock offer" as the command word).
+STOCK_COMMAND_PATTERN = re.compile(r"^\s*stock(?![a-z0-9])\s*[/,]?\s*(.*)$", re.IGNORECASE | re.DOTALL)
 
 
 def _utf8_len(text: str) -> int:
@@ -179,21 +193,17 @@ def _cmd_get_forecast(sender: str, args: str) -> dict[str, Any]:
 
 def _cmd_hello(sender: str, args: str) -> dict[str, Any]:
     server_name = str(getattr(settings, "SERVER_NAME", "GuardianBridge") or "GuardianBridge").strip()
-    server_version = str(getattr(settings, "SERVER_VERSION", "v1.4.0") or "v1.4.0").strip()
+    server_version = str(getattr(settings, "SERVER_VERSION", "v1.6.0") or "v1.6.0").strip()
     if not server_name:
         server_name = "GuardianBridge"
     if not server_version:
-        server_version = "v1.4.0"
+        server_version = "v1.6.0"
 
     now_str = datetime.now(core.local_tz).strftime("%H:%M %m/%d %Z")
 
-    current_weather_data = core.load_json(settings.WEATHER_CURRENT_FILE) or {}
-    temp_f = current_weather_data.get("temperature_f", "N/A")
-    humidity = current_weather_data.get("humidity", "N/A")
-    if temp_f == "N/A" and humidity == "N/A":
-        weather_line = f"{core.PREFIX_WEATHER} Current weather unavailable."
-    else:
-        weather_line = f"{core.PREFIX_WEATHER} Currently: {temp_f}\u00b0F, {humidity}%RH"
+    weather_line = current_weather_line(core.load_json(settings.WEATHER_CURRENT_FILE)) or (
+        f"{core.PREFIX_WEATHER} Current weather unavailable."
+    )
 
     forecast_line = get_current_forecast_message()
     response_lines = [
@@ -208,31 +218,41 @@ def _cmd_hello(sender: str, args: str) -> dict[str, Any]:
     return {"responses": chunks, "no_prefix": True}
 
 
+def _new_subscriber_defaults():
+    return {"alerts": True, "weather": True, "scheduled_daily_forecast": True, "blocked": False}
+
+
+def _set_subscriber_fields(sender: str, **fields):
+    """Create the subscriber if needed and set fields, touching only this subscriber's row."""
+    def mutate(current):
+        data = dict(current) if current else _new_subscriber_defaults()
+        data.update(fields)
+        return data
+
+    core.update_subscriber(sender, mutate)
+
+
 def _cmd_subscribe(sender: str, args: str):
+    core.update_subscriber(sender, lambda current: current if current else _new_subscriber_defaults())
     with core.subscribers_lock:
-        if not core.subscribers.get(sender):
-            core.subscribers[sender] = {"alerts": True, "weather": True, "scheduled_daily_forecast": True, "blocked": False}
-            core.save_json_locked(settings.SUBSCRIBERS_FILE, core.subscribers)
-        return None
+        data = dict(core.subscribers.get(sender) or {})
+    on = [label for key, label in (("alerts", "alerts"), ("weather", "weather"), ("scheduled_daily_forecast", "forecasts")) if data.get(key)]
+    return (
+        f"Subscribed ({', '.join(on) or 'no services on'}). "
+        "Please send name/Your Name, then phone/1/number and address/your address so responders can find you."
+    )
 
 
 def _cmd_unsubscribe(sender: str, args: str):
-    with core.subscribers_lock:
-        if sender in core.subscribers:
-            del core.subscribers[sender]
-            core.save_json_locked(settings.SUBSCRIBERS_FILE, core.subscribers)
-        return None
+    core.update_subscriber(sender, lambda current: None)
+    return None
 
 
 def _cmd_set_name(sender: str, args: str):
     if not args:
         return "Invalid format. Use: name/YourName"
     user_name = args.strip().split()[0]
-    with core.subscribers_lock:
-        if sender not in core.subscribers:
-            core.subscribers[sender] = {"alerts": True, "weather": True, "scheduled_daily_forecast": True, "blocked": False}
-        core.subscribers[sender]["name"] = user_name
-        core.save_json_locked(settings.SUBSCRIBERS_FILE, core.subscribers)
+    _set_subscriber_fields(sender, name=user_name)
     return None
 
 
@@ -256,11 +276,7 @@ def _cmd_set_phone(sender: str, args: str):
         return usage
 
     key = f"phone_{phone_index}"
-    with core.subscribers_lock:
-        if sender not in core.subscribers:
-            core.subscribers[sender] = {"alerts": True, "weather": True, "scheduled_daily_forecast": True, "blocked": False}
-        core.subscribers[sender][key] = phone_number
-        core.save_json_locked(settings.SUBSCRIBERS_FILE, core.subscribers)
+    _set_subscriber_fields(sender, **{key: phone_number})
 
     return f"Phone {phone_index} set successfully."
 
@@ -301,11 +317,7 @@ def _cmd_set_address(sender: str, args: str):
     address = _parse_address_args(args)
     if not address:
         return "Invalid format. Use: address/Street, City, ST ZIP or address,Street, City, ST ZIP"
-    with core.subscribers_lock:
-        if sender not in core.subscribers:
-            core.subscribers[sender] = {"alerts": True, "weather": True, "scheduled_daily_forecast": True, "blocked": False}
-        core.subscribers[sender]["address"] = address
-        core.save_json_locked(settings.SUBSCRIBERS_FILE, core.subscribers)
+    _set_subscriber_fields(sender, address=address)
     return "Address set."
 
 
@@ -316,14 +328,28 @@ def _cmd_toggle_service(sender: str, args: str):
     service, status = parts[0].lower(), parts[1].lower()
     if status not in ["on", "off"]:
         return f"Invalid status '{status}'. Use 'on' or 'off'."
+    key_map = {"alerts": "alerts", "weather": "weather", "forecasts": "scheduled_daily_forecast"}
+    if service not in key_map:
+        return f"Invalid service '{service}'."
+
     with core.subscribers_lock:
-        if not core.subscribers.get(sender):
-            return "You must be subscribed first. Send 'subscribe'."
-        key_map = {"alerts": "alerts", "weather": "weather", "forecasts": "scheduled_daily_forecast"}
-        if service not in key_map:
-            return f"Invalid service '{service}'."
-        core.subscribers[sender][key_map[service]] = status == "on"
-        core.save_json_locked(settings.SUBSCRIBERS_FILE, core.subscribers)
+        known = bool(core.subscribers.get(sender))
+    if not known:
+        # The cache can lag an admin-panel add by up to 30s; check the DB before refusing.
+        core.reload_subscribers(force=True)
+        with core.subscribers_lock:
+            known = bool(core.subscribers.get(sender))
+    if not known:
+        return "You must be subscribed first. Send 'subscribe'."
+
+    def mutate(current):
+        if not current:
+            return None  # removed in the meantime; nothing to update
+        data = dict(current)
+        data[key_map[service]] = status == "on"
+        return data
+
+    core.update_subscriber(sender, mutate)
     return None
 
 
@@ -341,6 +367,37 @@ def _cmd_get_status(sender: str, args: str):
             f"Forecasts: {'on' if sub_data.get('scheduled_daily_forecast') else 'off'}"
             f"{tags_str}"
         )
+
+
+def _cmd_gateway_status(sender: str, args: str):
+    """Anyone can ask how the gateway itself is doing."""
+    from .health import status_snapshot
+
+    snap = status_snapshot()
+    radio_ok = core.iface is not None and core.check_radio_health(core.iface) is None
+    rx = snap["noaa_receiver"]["state"]
+    rx_text = {"listening": "on", "absent": "no dongle", "disabled": "off"}.get(rx, rx)
+    if rx == "listening" and snap["noaa_receiver"].get("signal") == "none":
+        rx_text = "on but hears no station (antenna?)"
+    try:
+        alerts = sorted(load_active_alert_headlines() or [])
+    except Exception:
+        alerts = []
+    try:
+        active_sos = gb_db.count_active_sos_logs()
+    except Exception:
+        active_sos = "?"
+    lines = [
+        f"Gateway: radio {'OK' if radio_ok else 'PROBLEM'}, internet {snap['internet']}, NOAA radio {rx_text}.",
+        f"Weather alerts: {len(alerts)}. Active SOS: {active_sos}."
+        + (" Welfare check open: reply OK or HELP." if snap.get("welfare_open") else ""),
+    ]
+    for headline in alerts[:2]:
+        lines.append(headline[:120])
+    if snap["internet"] == "down":
+        lines.append("Email is queued until internet returns. SOS and mesh messages still work.")
+    prefix_bytes = _utf8_len(f"{core.PREFIX_BOT_RESPONSE} ")
+    return {"responses": _chunk_lines_by_bytes(lines, max(20, settings.MAX_MESH_TEXT_LEN - prefix_bytes))}
 
 
 def _cmd_send_email(sender: str, args: str):
@@ -467,7 +524,28 @@ def _cmd_tagsend(sender: str, args: str):
     return None
 
 
+# One-message help for slow modem presets (LONG_SLOW etc.), where every extra packet costs
+# 7-26 seconds of airtime. "? more" sends the full list.
+HELP_ESSENTIALS = [
+    "SOS [msg] (SOSM/SOSF/SOSP)",
+    "CLEAR cancel | ACK responding",
+    "OK = I'm safe",
+    "wx | status",
+    "name/ phone/1/ address/",
+    "alerts|weather on|off",
+    "suppress repeats",
+    "stock",
+    "? more = full list",
+]
+
+
 def _cmd_help(sender: str, args: str) -> dict[str, Any]:
+    from . import airtime
+
+    want_full = str(args or "").strip().lower() in ("more", "all", "full")
+    hidden = () if stock_enabled() else ("stock",)  # a turned-off feature is not offered
+    if not want_full and core.lora_params is not None and airtime.is_slow(core.lora_params):
+        return {"responses": ["\n".join(line for line in HELP_ESSENTIALS if line.split()[0] not in hidden)]}
     help_lines = [
         "help",
         "?",
@@ -475,8 +553,11 @@ def _cmd_help(sender: str, args: str) -> dict[str, Any]:
         "subscribe",
         "unsubscribe",
         "status",
+        "gateway (gateway status)",
         "wx",
         "alerts on|off",
+        "suppress (stop repeats of the alerts now active)",
+        "unsuppress (repeats back on)",
         "weather on|off",
         "forecasts on|off",
         "name/<name>",
@@ -496,12 +577,37 @@ def _cmd_help(sender: str, args: str) -> dict[str, Any]:
         "SOS | SOSP | SOSF | SOSM [msg]",
         "CLEAR | CANCEL | SAFE",
         "ACK | RESPONDING",
-        "Y/YES/OK (check-in)",
+        "Y/YES/OK (check-in / welfare)",
+        "SOS TEST (test your link)",
+        "welfare start|status|end (admin)",
+        "stock (community supplies: offer, need, reserve)",
     ]
+    help_lines = [line for line in help_lines if line.split()[0] not in hidden]
     prefix_bytes = _utf8_len(f"{core.PREFIX_BOT_RESPONSE} ")
     max_bytes = max(20, settings.MAX_MESH_TEXT_LEN - prefix_bytes)
     chunks = _chunk_lines_by_bytes(help_lines, max_bytes)
     return {"responses": chunks}
+
+
+def _cmd_suppress(sender: str, args: str) -> str:
+    with core.subscribers_lock:
+        sub = dict(core.subscribers.get(sender) or {})
+    if not sub.get("alerts"):
+        return "You are not getting weather alerts (send ALERTS ON to get them)."
+    labels = suppress_alerts_for(sender)
+    if not labels:
+        return "No weather alert is active now, so there is nothing to suppress."
+    return (
+        f"Repeats stopped for: {', '.join(labels)}. You will be told when it ends; "
+        "new alerts still come. Send UNSUPPRESS to undo."
+    )
+
+
+def _cmd_unsuppress(sender: str, args: str) -> str:
+    labels = unsuppress_alerts_for(sender)
+    if not labels:
+        return "No alert repeats are stopped for you."
+    return f"Repeats back on for: {', '.join(labels)} (next within {settings.WEATHER_ALERT_INTERVAL_MINS} min)."
 
 
 def _cmd_sos_status(sender: str, args: str):
@@ -519,7 +625,8 @@ def _cmd_sos_status(sender: str, args: str):
                 core.subscribers.get(r_id, {}).get("name", r_id) for r_id in sos.get("responding_list", [])
             ]
             responding_str = ", ".join(responding_names) if responding_names else "None"
-            response_parts.append(f"{i}. {sos['sos_type']} from {sender_name} (Responding: {responding_str})")
+            label = f"{sos['sos_type']} TEST" if sos.get("drill") else sos["sos_type"]
+            response_parts.append(f"{i}. {label} from {sender_name} (Responding: {responding_str})")
 
     return "\n".join(response_parts)
 
@@ -687,6 +794,8 @@ COMMAND_HANDLERS: dict[str, Callable[[str, str], Any]] = {
     "alerts": _cmd_toggle_service,
     "weather": _cmd_toggle_service,
     "forecasts": _cmd_toggle_service,
+    "suppress": _cmd_suppress,
+    "unsuppress": _cmd_unsuppress,
     "status": _cmd_get_status,
     "email": _cmd_send_email,
     "tagsend": _cmd_tagsend,
@@ -701,11 +810,20 @@ COMMAND_HANDLERS: dict[str, Callable[[str, str], Any]] = {
     "tagshut": _cmd_tagshut,
     "tagopen": _cmd_tagopen,
     "tagkill": _cmd_tagkill,
+    "gateway": _cmd_gateway_status,
+    "gw": _cmd_gateway_status,
+    "welfare": cmd_welfare,
+    "stock": cmd_stock,
 }
 
 
 def handle_meshtastic_command(sender: str, command_text: str) -> None:
     command_word, args = parse_command_text(command_text)
+    stock_match = STOCK_COMMAND_PATTERN.match(command_text)
+    if stock_match:
+        command_word, args = "stock", stock_match.group(1).strip()
+    if command_word == "stock" and not stock_enabled():
+        return  # community stock turned off: STOCK is an unknown word
     if command_word in ["alerts", "weather", "forecasts"]:
         args = f"{command_word} {args}".strip()
     handler = COMMAND_HANDLERS.get(command_word)
@@ -715,8 +833,11 @@ def handle_meshtastic_command(sender: str, command_text: str) -> None:
         if result is not None:
             responses = None
             add_bot_prefix = True
+            priority = True
             if isinstance(result, dict):
                 add_bot_prefix = not result.get("no_prefix")
+                # Low-urgency replies (community stock) use the normal queue: SOS goes first.
+                priority = result.get("priority", True)
                 responses = result.get("responses")
                 if responses is None:
                     responses = [result.get("response")]
@@ -726,15 +847,16 @@ def handle_meshtastic_command(sender: str, command_text: str) -> None:
             for response in responses:
                 if response:
                     full_response = f"{core.PREFIX_BOT_RESPONSE} {response}" if add_bot_prefix else response
-                    send_meshtastic_message(full_response, destinationId=sender, wantAck=True, priority=True)
+                    send_meshtastic_message(full_response, destinationId=sender, wantAck=True, priority=priority)
 
 
 def get_command_handler(text: str) -> Tuple[Callable[..., Any], Tuple[Any, ...]]:
     text_upper = text.upper()
 
-    sos_command = next((cmd for cmd in core.SOS_COMMANDS if text_upper.startswith(cmd)), None)
+    sos_command = core.match_sos_command(text)
     if sos_command:
-        return handle_sos_alert, (sos_command, text[len(sos_command) :].strip())
+        payload = text.lstrip()[len(sos_command):].strip().lstrip(":,/-").strip()
+        return handle_sos_alert, (sos_command, payload)
 
     command_map = {
         **{cmd: (handle_sos_clear, ()) for cmd in core.CLEAR_COMMANDS},
@@ -742,7 +864,7 @@ def get_command_handler(text: str) -> Tuple[Callable[..., Any], Tuple[Any, ...]]
         **{cmd: (handle_sos_checkin_response, ()) for cmd in core.CHECKIN_RESPONSES},
     }
 
-    command_word = text_upper.split()[0]
+    command_word = core.first_command_word(text)
     if command_word in command_map:
         return command_map[command_word]
 
@@ -753,7 +875,11 @@ def command_processor_worker() -> None:
     logging.info("Command processor thread started.")
     while True:
         try:
-            queue_item = core.command_queue.get()
+            core.beat("command processor")
+            try:
+                queue_item = core.command_queue.get(timeout=15)
+            except Empty:
+                continue  # idle: the heartbeat above shows the worker is alive
             queued_at = None
             if isinstance(queue_item, dict):
                 sender = queue_item.get("sender")
@@ -774,6 +900,9 @@ def command_processor_worker() -> None:
             text = str(text or "").strip()
             if not text:
                 continue
+            # HELP in answer to a welfare check raises an SOS: never rate-limited.
+            if welfare_intercept_help(sender, text):
+                continue
 
             current_time = time.time()
             if isinstance(queued_at, (int, float)):
@@ -783,26 +912,35 @@ def command_processor_worker() -> None:
                     logging.warning(f"Command queue wait high ({queue_wait_ms:.1f}ms) for sender {sender}.")
 
             process_start = time.perf_counter()
-            with core.user_last_command_time_lock:
-                if current_time - core.user_last_command_time.get(sender, 0) < core.COMMAND_COOLDOWN_SECONDS:
-                    logging.warning(f"User {sender} rate-limited. Ignoring command: '{text}'")
-                    continue
-                core.user_last_command_time[sender] = current_time
+            # Rate limits use the time the message was received, not when it is processed,
+            # so a backlog does not make separate messages look like a burst.
+            received_at = float(queued_at) if isinstance(queued_at, (int, float)) else current_time
+            urgent = core.is_urgent_command(text)
+            if urgent:
+                # SOS / CLEAR / ACK / RESPONDING / check-in replies are never rate-limited.
+                with core.user_last_command_time_lock:
+                    core.user_last_command_time[sender] = received_at
+            else:
+                with core.user_last_command_time_lock:
+                    if received_at - core.user_last_command_time.get(sender, 0) < core.COMMAND_COOLDOWN_SECONDS:
+                        logging.warning(f"User {sender} rate-limited. Ignoring command: '{text}'")
+                        continue
+                    core.user_last_command_time[sender] = received_at
 
-            if core.COMMAND_BURST_LIMIT > 0 and core.COMMAND_BURST_WINDOW_SECONDS > 0:
+            if not urgent and core.COMMAND_BURST_LIMIT > 0 and core.COMMAND_BURST_WINDOW_SECONDS > 0:
                 with core.user_command_history_lock:
                     history = core.user_command_history.get(sender)
                     if history is None:
                         history = []
                         core.user_command_history[sender] = history
-                    cutoff = current_time - core.COMMAND_BURST_WINDOW_SECONDS
+                    cutoff = received_at - core.COMMAND_BURST_WINDOW_SECONDS
                     history[:] = [ts for ts in history if ts >= cutoff]
                     if len(history) >= core.COMMAND_BURST_LIMIT:
                         logging.warning(
                             f"User {sender} burst rate-limited. Ignoring command: '{text}'"
                         )
                         continue
-                    history.append(current_time)
+                    history.append(received_at)
 
             with core.user_interaction_state_lock:
                 if core.user_interaction_state.get(sender) == "awaiting_sos_choice":
@@ -864,6 +1002,36 @@ def _run_local_script(script_filename: str, timeout_seconds: int = 600) -> str:
             f"{script_filename} failed (exit={result.returncode}): {(output or 'no output')[:800]}"
         )
     return output[:1200]
+
+
+_background_scripts_lock = threading.Lock()
+_background_scripts_running = set()
+
+
+def _start_background_script(script_filename: str) -> bool:
+    """Run a helper script without blocking the command-job queue (admin DMs, SOS clears).
+
+    Returns False if the same script is already running."""
+    with _background_scripts_lock:
+        if script_filename in _background_scripts_running:
+            logging.info(f"{script_filename} is already running; not starting another.")
+            return False
+        _background_scripts_running.add(script_filename)
+
+    def runner():
+        try:
+            _run_local_script(script_filename, timeout_seconds=600)
+            logging.info(f"Background run of {script_filename} completed.")
+        except Exception as e:
+            logging.error(f"Background run of {script_filename} failed: {e}")
+            core.record_runtime_error(f"script:{script_filename}", str(e))
+        finally:
+            with _background_scripts_lock:
+                _background_scripts_running.discard(script_filename)
+
+    threading.Thread(target=runner, name=f"script-{script_filename}", daemon=True).start()
+    logging.info(f"Started {script_filename} in the background.")
+    return True
 
 
 class CommandPayloadError(ValueError):
@@ -1006,16 +1174,73 @@ def _execute_command_payload(command_data: dict[str, Any], source_file: str) -> 
             return "processed", processed_details
         _raise_command_payload("Missing 'node_id' for admin_clear_sos command.", details={"command": cmd})
 
-    if cmd == "run_weather_fetcher":
-        output_preview = _run_local_script("weather_fetcher.py", timeout_seconds=600)
-        processed_details["output_preview"] = output_preview
-        logging.info("Processed queued weather fetcher command.")
+    if cmd == "welfare_start":
+        actor = str(command_data.get("requested_by_actor") or "panel")
+        check_id, count = start_welfare_check(f"MAP:{actor}", str(command_data.get("message") or ""))
+        processed_details.update(check_id=check_id, recipients=count)
         return "processed", processed_details
 
-    if cmd == "run_email_processor":
-        output_preview = _run_local_script("email_processor.py", timeout_seconds=600)
-        processed_details["output_preview"] = output_preview
-        logging.info("Processed queued email processor command.")
+    if cmd == "email_test":
+        from .health import admin_email_recipients
+
+        recipients = sorted(admin_email_recipients())
+        actor = str(command_data.get("requested_by_actor") or "panel")
+        stamp = datetime.now(core.local_tz).strftime("%Y-%m-%d %H:%M %Z")
+        for recipient in recipients:
+            queue_email_task(
+                {
+                    "recipient": recipient,
+                    "subject": "[GuardianBridge] Test email",
+                    "body": f"Test email from GuardianBridge, requested by {actor} at {stamp}.\n\n"
+                    "If you received this, gateway notices and SOS emails can reach you. No action needed.",
+                    "sender_node": "GuardianBridge",
+                    "is_system": True,
+                }
+            )
+        processed_details["recipients"] = len(recipients)
+        processed_details["started"] = _start_background_script("email_processor.py") if recipients else False
+        return "processed", processed_details
+
+    if cmd == "request_profiles":
+        from .profiles import request_profile_updates
+
+        node_ids = command_data.get("node_ids")
+        node_ids = [str(n) for n in node_ids] if isinstance(node_ids, list) and node_ids else None
+        processed_details["asked"] = request_profile_updates(node_ids, actor=str(command_data.get("requested_by_actor") or "panel"))
+        return "processed", processed_details
+
+    if cmd == "stock_admin":
+        actor = str(command_data.get("requested_by_actor") or "panel")
+        try:
+            item_id = int(command_data.get("item_id"))
+        except (TypeError, ValueError):
+            _raise_command_payload("Missing 'item_id' for stock_admin command.", details={"command": cmd})
+        ok, result_message = stock_admin_action(str(command_data.get("op") or ""), item_id, actor)
+        processed_details.update(op=command_data.get("op"), item_id=item_id, ok=ok, result=result_message)
+        return "processed", processed_details
+
+    if cmd == "radio":
+        from .radio import RadioChangeRefused, handle_command as radio_command
+
+        try:
+            result_message = radio_command(command_data)
+        except RadioChangeRefused as e:
+            # Refused on purpose (lockout guard, bad value): recorded for MAP, not retried.
+            processed_details.update(op=command_data.get("op"), ok=False, result=str(e))
+            return "processed", processed_details
+        processed_details.update(op=command_data.get("op"), ok=True, result=result_message)
+        return "processed", processed_details
+
+    if cmd == "welfare_end":
+        actor = str(command_data.get("requested_by_actor") or "panel")
+        processed_details["summary"] = end_welfare_check(f"MAP:{actor}")
+        return "processed", processed_details
+
+    if cmd in ("run_weather_fetcher", "run_email_processor"):
+        script = "weather_fetcher.py" if cmd == "run_weather_fetcher" else "email_processor.py"
+        started = _start_background_script(script)
+        processed_details["background"] = True
+        processed_details["started"] = started
         return "processed", processed_details
 
     if cmd == "maintenance_backup_db":

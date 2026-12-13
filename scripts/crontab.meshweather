@@ -1,0 +1,9 @@
+# GuardianBridge scheduled jobs. Install for the service user (never root):
+#   sudo crontab -u meshweather scripts/crontab.meshweather
+*/5 * * * * umask 0002; /opt/GuardianBridge/.venv/bin/python /opt/GuardianBridge/weather_fetcher.py >> /opt/GuardianBridge/data/cron.log 2>&1
+*/5 * * * * umask 0002; /opt/GuardianBridge/.venv/bin/python /opt/GuardianBridge/email_processor.py >> /opt/GuardianBridge/data/cron.log 2>&1
+30 3 * * * /opt/GuardianBridge/.venv/bin/python /opt/GuardianBridge/scripts/copy_backups_to_usb.py >> /opt/GuardianBridge/data/cron.log 2>&1
+# Daily restore drill: restore the newest backups into scratch and check them (MAP Readiness card).
+15 4 * * * /opt/GuardianBridge/.venv/bin/python /opt/GuardianBridge/scripts/restore_drill.py >> /opt/GuardianBridge/data/cron.log 2>&1
+# Weekly (Sunday 04:45): refresh the NOAA Weather Radio station list from weather.gov (MAP > Settings).
+45 4 * * 0 /opt/GuardianBridge/.venv/bin/python /opt/GuardianBridge/scripts/update_nwr_stations.py >> /opt/GuardianBridge/data/cron.log 2>&1

@@ -1,4 +1,5 @@
 import logging
+import os
 from datetime import date, datetime
 from typing import Any, Dict, Optional
 
@@ -57,6 +58,33 @@ def _find_forecast_period(
     return None
 
 
+# Observations normally arrive about an hour old; older than this the reading is labelled
+# with its time, so an old reading (internet down) is never presented as current.
+WEATHER_STALE_LABEL_MINUTES = 120
+
+
+def current_weather_line(data, now: Optional[datetime] = None) -> Optional[str]:
+    """'Currently: 45°F, 53%RH', with '(as of 9:00 AM)' when the reading is old. None if no data."""
+    data = data or {}
+    temp_f, humidity = data.get("temperature_f", "N/A"), data.get("humidity", "N/A")
+    if temp_f == "N/A" and humidity == "N/A":
+        return None
+    line = f"{core.PREFIX_WEATHER} Currently: {temp_f}\u00b0F, {humidity}%RH"
+    now = now or datetime.now(core.local_tz)
+    stamp = data.get("observation_time") or data.get("timestamp")
+    try:
+        observed = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+        if observed.tzinfo is None:
+            observed = observed.replace(tzinfo=pytz.UTC)
+    except (TypeError, ValueError):
+        return line
+    if (now - observed).total_seconds() > WEATHER_STALE_LABEL_MINUTES * 60:
+        local = observed.astimezone(core.local_tz)
+        fmt = "%-I:%M %p" if local.date() == now.astimezone(core.local_tz).date() else "%b %-d %-I:%M %p"
+        line = line.replace("Currently:", "Last reading:") + f" (as of {local.strftime(fmt)})"
+    return line
+
+
 def _create_forecast_message(period: Optional[Dict[str, Any]], on_demand: bool = False) -> str:
     if not period:
         return "Not available"
@@ -85,6 +113,11 @@ def get_current_forecast_message() -> str:
     return f"{core.PREFIX_FORECAST} {_create_forecast_message(current_period, on_demand=True)}"
 
 
+# Grace windows for time-of-day schedules (minutes).
+FORECAST_GRACE_MINS = 30
+CATCH_UP_GRACE_MINS = 5
+
+
 def _has_time_elapsed(last_time_iso: Optional[str], now: datetime, interval_mins: int) -> bool:
     if not last_time_iso:
         return True
@@ -96,30 +129,242 @@ def _broadcast_to_subscribers_with_optional_wait_warning(
     message: str,
     subscription_key: str,
     warn_queue_wait: bool = True,
+    priority: bool = False,
+    retry_on_fail: bool = False,
+    exclude=None,
 ) -> None:
+    kwargs = dict(warn_queue_wait=warn_queue_wait, priority=priority, retry_on_fail=retry_on_fail)
+    if exclude:
+        kwargs["exclude"] = set(exclude)
     try:
-        broadcast_to_subscribers(message, subscription_key, warn_queue_wait=warn_queue_wait)
+        broadcast_to_subscribers(message, subscription_key, **kwargs)
     except TypeError:
+        if exclude:
+            raise  # never fall back to a send that would ignore SUPPRESS
         # Keeps compatibility with tests/mocks that stub broadcast_to_subscribers(msg, key).
         broadcast_to_subscribers(message, subscription_key)
 
 
-def handle_new_alert_broadcast() -> None:
-    alerts_data = core.load_json(settings.WEATHER_ALERTS_FILE) or []
-    current_headlines = {alert.get("headline") for alert in alerts_data if alert.get("headline")}
+def _alert_is_expired(alert: dict, now: datetime) -> bool:
+    expires_raw = alert.get("expires") or alert.get("ends")
+    if not expires_raw:
+        return False
+    try:
+        expires = datetime.fromisoformat(str(expires_raw))
+        if expires.tzinfo is None:
+            expires = core.local_tz.localize(expires)
+        return expires <= now
+    except (TypeError, ValueError):
+        return False
+
+
+NWS_SOURCE = "NWS"
+
+
+def _load_alert_list(path: str, now: datetime, default_source: str):
+    """Active (non-expired) alerts from one source file, or None if the file is unreadable."""
+    data = core.load_json(path)
+    if data is None or not isinstance(data, list):
+        return None
+    alerts = []
+    for alert in data:
+        if not isinstance(alert, dict) or not alert.get("headline") or _alert_is_expired(alert, now):
+            continue
+        alerts.append(
+            {
+                "headline": alert["headline"],
+                "event": str(alert.get("event") or "").strip(),
+                "source": alert.get("source") or default_source,
+            }
+        )
+    return alerts
+
+
+def load_active_alerts(now: datetime = None):
+    """Active alerts from NWS (internet) and NOAA Weather Radio (RTL-SDR).
+
+    Returns (alerts, nws_readable). alerts is None if neither source can be read.
+    """
+    now = now or datetime.now(core.local_tz)
+    nws = _load_alert_list(settings.WEATHER_ALERTS_FILE, now, NWS_SOURCE)
+    same_path = getattr(settings, "SAME_ALERTS_FILE", None)
+    same = _load_alert_list(same_path, now, "NOAA Weather Radio") if same_path and os.path.exists(same_path) else None
+    if nws is None and same is None:
+        return None, False
+    return (nws or []) + (same or []), nws is not None
+
+
+def _prefer_nws(alerts):
+    """Drop radio alerts that NWS also reports (same event), keeping NWS wording."""
+    nws_events = {a["event"].lower() for a in alerts if a["source"] == NWS_SOURCE and a["event"]}
+    return [a for a in alerts if a["source"] == NWS_SOURCE or not a["event"] or a["event"].lower() not in nws_events]
+
+
+def load_active_alert_headlines(now: datetime = None):
+    """Set of active alert headlines (one per event across sources), or None if unreadable."""
+    alerts, _ = load_active_alerts(now)
+    if alerts is None:
+        return None
+    return {a["headline"] for a in _prefer_nws(alerts)}
+
+
+def handle_new_alert_broadcast(now: datetime = None) -> None:
+    """Broadcast alerts that have not been sent yet. Runs every minute.
+
+    The set of already-sent headlines is saved in dispatcher_state, so a restart
+    or reboot does not re-send alerts everyone already received. When NWS and NOAA
+    Weather Radio report the same event, whichever arrives first is sent and the
+    other is recorded as sent without broadcasting it again.
+    """
+    alerts, nws_readable = load_active_alerts(now)
+    if alerts is None:
+        return  # nothing readable: keep what we know, send nothing
+
+    by_headline = {a["headline"]: a for a in alerts}
+    # NWS first, so if both sources are new at once the NWS wording is the one sent.
+    ordered = sorted(by_headline.values(), key=lambda a: (a["source"] != NWS_SOURCE, a["headline"]))
 
     with core.broadcasted_alert_lock:
-        new_headlines = current_headlines - core.broadcasted_alert_headlines
-        if new_headlines:
-            logging.info(f"Found {len(new_headlines)} new alert(s) to broadcast immediately.")
-            for headline in new_headlines:
+        sent = set(core.broadcasted_alert_headlines)
+        to_send, suppressed = [], []
+        for alert in ordered:
+            if alert["headline"] in sent:
+                continue
+            event = alert["event"].lower()
+            duplicate = bool(event) and any(
+                other["headline"] in sent and other["source"] != alert["source"] and other["event"].lower() == event
+                for other in alerts
+            )
+            (suppressed if duplicate else to_send).append(alert)
+            sent.add(alert["headline"])
+
+        if to_send:
+            logging.info(f"Found {len(to_send)} new alert(s) to broadcast immediately.")
+            sent_ts = (now or datetime.now(core.local_tz)).timestamp()
+            for alert in to_send:
+                headline = alert["headline"]
+                core.alert_sent_at[headline] = sent_ts
                 _broadcast_to_subscribers_with_optional_wait_warning(
                     f"{get_alert_emoji(headline)} {headline}",
                     "alerts",
                     warn_queue_wait=False,
+                    priority=True,
+                    retry_on_fail=True,
                 )
-            core.broadcasted_alert_headlines.update(new_headlines)
-        core.broadcasted_alert_headlines.intersection_update(current_headlines)
+        for alert in suppressed:
+            logging.info(f"Alert already sent from another source; not repeating: {alert['headline']}")
+
+        # Forget alerts that are no longer active. If NWS could not be read, keep its
+        # entries (we cannot tell whether they ended) rather than risk re-sending them.
+        updated = sent & set(by_headline) if nws_readable else sent
+        changed = updated != core.broadcasted_alert_headlines
+        core.broadcasted_alert_headlines.clear()
+        core.broadcasted_alert_headlines.update(updated)
+        snapshot = sorted(updated)
+        for headline in list(core.alert_sent_at):
+            if headline not in updated:
+                del core.alert_sent_at[headline]
+        times_snapshot = dict(core.alert_sent_at)
+        ended_notices = _close_suppressions(updated, alerts) if nws_readable else []
+        if ended_notices is None:
+            ended_notices = []
+        else:
+            changed = True
+        suppressed_snapshot = _suppressed_snapshot()
+
+    for node_id, text in ended_notices:
+        send_meshtastic_message(text, destinationId=node_id, wantAck=True, retry_on_fail=True)
+
+    if changed:
+        with core.dispatcher_state_lock:
+            core.dispatcher_state["broadcasted_alert_headlines"] = snapshot
+            core.dispatcher_state["alert_sent_at"] = times_snapshot
+            core.dispatcher_state["alert_suppressed"] = suppressed_snapshot
+            if to_send:
+                # A new alert was just sent: the next reminder is due one interval from now.
+                core.dispatcher_state["last_nws_alert_reminder"] = (now or datetime.now(core.local_tz)).isoformat()
+            core.save_json(settings.DISPATCHER_STATE_FILE, core.dispatcher_state)
+
+
+# ---- SUPPRESS / UNSUPPRESS: a member stops the repeats of the alerts active now -------------
+# The first send of every alert still reaches everyone; NWS re-issues (new headline) count as
+# new alerts. When a suppressed alert ends, the member gets one "ended" message.
+
+
+def _alert_label(headline: str, event: str = "") -> str:
+    return (event or "").strip() or headline
+
+
+def _suppressed_snapshot() -> Dict[str, Any]:
+    """Saveable copy of core.alert_suppressed (caller holds broadcasted_alert_lock)."""
+    return {h: {"event": e.get("event", ""), "nodes": sorted(e.get("nodes") or ())}
+            for h, e in core.alert_suppressed.items() if e.get("nodes")}
+
+
+def _save_suppressed(snapshot: Dict[str, Any]) -> None:
+    with core.dispatcher_state_lock:
+        core.dispatcher_state["alert_suppressed"] = snapshot
+        core.save_json(settings.DISPATCHER_STATE_FILE, core.dispatcher_state)
+
+
+def _close_suppressions(active_headlines, alerts):
+    """Forget suppressions of alerts no longer active (caller holds broadcasted_alert_lock).
+
+    Returns [(node_id, text)] "ended" messages to send, or None if nothing changed. An alert
+    whose event is still active under another headline (NWS re-issued it) was replaced, not
+    ended: the new headline goes out to everyone as a new alert, so no "ended" message.
+    """
+    gone = [h for h in core.alert_suppressed if h not in active_headlines]
+    if not gone:
+        return None
+    still_active_events = {a["event"].lower() for a in alerts if a.get("event")}
+    with core.subscribers_lock:
+        subscribers = dict(core.subscribers)
+    notices = []
+    for headline in gone:
+        entry = core.alert_suppressed.pop(headline)
+        event = entry.get("event") or ""
+        if event and event.lower() in still_active_events:
+            logging.info(f"Suppressed alert replaced by a newer issue; suppression dropped: {headline}")
+            continue
+        for node_id in sorted(entry.get("nodes") or ()):
+            sub = subscribers.get(node_id) or {}
+            if sub.get("alerts") and not sub.get("blocked"):
+                notices.append((node_id, f"✅ Ended: {_alert_label(headline, event)} is no longer in effect."))
+        logging.info(f"Suppressed alert ended; telling {len(entry.get('nodes') or ())} member(s): {headline}")
+    return notices
+
+
+def suppress_alerts_for(node_id: str, now: datetime = None):
+    """Stop reminders of every alert active now for this member. Returns the labels covered."""
+    now = now or datetime.now(core.local_tz)
+    alerts, _ = load_active_alerts(now)
+    events = {a["headline"]: a["event"] for a in (alerts or [])}
+    with core.broadcasted_alert_lock:
+        headlines = sorted(h for h in events if h in core.broadcasted_alert_headlines)
+        for headline in headlines:
+            entry = core.alert_suppressed.setdefault(headline, {"event": events[headline], "nodes": set()})
+            entry["nodes"].add(node_id)
+        snapshot = _suppressed_snapshot()
+    if headlines:
+        _save_suppressed(snapshot)
+    return [_alert_label(h, events[h]) for h in headlines]
+
+
+def unsuppress_alerts_for(node_id: str):
+    """Turn this member's suppressed reminders back on. Returns the labels covered."""
+    labels = []
+    with core.broadcasted_alert_lock:
+        for headline, entry in list(core.alert_suppressed.items()):
+            if node_id in entry.get("nodes", ()):
+                entry["nodes"].discard(node_id)
+                labels.append(_alert_label(headline, entry.get("event", "")))
+                if not entry["nodes"]:
+                    del core.alert_suppressed[headline]
+        snapshot = _suppressed_snapshot()
+    if labels:
+        _save_suppressed(snapshot)
+    return sorted(labels)
 
 
 def handle_periodic_weather_broadcasts(now: datetime, initial_broadcast: bool = False) -> None:
@@ -132,16 +377,17 @@ def handle_periodic_weather_broadcasts(now: datetime, initial_broadcast: bool = 
         last_sent_time = datetime.fromisoformat(last_sent_iso) if last_sent_iso else datetime.min.replace(tzinfo=pytz.UTC)
         if (now - last_sent_time).total_seconds() > 60:
             should_send_now = True
+    elif _has_time_elapsed(last_sent_iso, now, settings.WEATHER_UPDATE_INTERVAL_MINS + CATCH_UP_GRACE_MINS):
+        # The scheduled minute was missed (restart, slow cycle): send now rather than skip.
+        should_send_now = True
     if should_send_now:
         current_weather_data = core.load_json(settings.WEATHER_CURRENT_FILE)
-        if not current_weather_data:
-            return
-        temp_f, humidity = current_weather_data.get("temperature_f", "N/A"), current_weather_data.get("humidity", "N/A")
-        if temp_f == "N/A" and humidity == "N/A":
+        weather_line = current_weather_line(current_weather_data, now)
+        if not weather_line:
             return
         logging.info("Broadcasting current weather update.")
         _broadcast_to_subscribers_with_optional_wait_warning(
-            f"{core.PREFIX_WEATHER} Currently: {temp_f}\u00b0F, {humidity}%RH",
+            weather_line,
             "weather",
             warn_queue_wait=False,
         )
@@ -153,7 +399,10 @@ def handle_periodic_weather_broadcasts(now: datetime, initial_broadcast: bool = 
 def handle_daily_forecasts(now: datetime) -> None:
     for time_str in settings.FORECAST_SEND_TIMES:
         broadcast_time = datetime.strptime(time_str, "%H:%M").time()
-        if now.time().hour != broadcast_time.hour or now.time().minute != broadcast_time.minute:
+        # Due from the scheduled minute until FORECAST_GRACE_MINS later, so a restart or a
+        # slow cycle at the exact minute does not skip the day's forecast.
+        minutes_since = (now.hour * 60 + now.minute) - (broadcast_time.hour * 60 + broadcast_time.minute)
+        if not (0 <= minutes_since <= FORECAST_GRACE_MINS):
             continue
         with core.dispatcher_state_lock:
             last_sent_date_str = core.dispatcher_state.get(f"forecast_{time_str}_sent_date")
@@ -191,24 +440,41 @@ def handle_daily_forecasts(now: datetime) -> None:
 
 
 def handle_nws_alert_broadcasts(now: datetime) -> None:
-    if now.minute % settings.WEATHER_ALERT_INTERVAL_MINS == 0:
+    with core.dispatcher_state_lock:
+        last_reminder_iso = core.dispatcher_state.get("last_nws_alert_reminder")
+    missed = _has_time_elapsed(last_reminder_iso, now, settings.WEATHER_ALERT_INTERVAL_MINS + CATCH_UP_GRACE_MINS)
+    if now.minute % settings.WEATHER_ALERT_INTERVAL_MINS == 0 or missed:
         with core.dispatcher_state_lock:
             last_sent_iso = core.dispatcher_state.get("last_nws_alert_reminder")
         last_sent_time = datetime.fromisoformat(last_sent_iso) if last_sent_iso else datetime.min.replace(tzinfo=pytz.UTC)
         if (now - last_sent_time).total_seconds() > 60:
-            alerts_data = core.load_json(settings.WEATHER_ALERTS_FILE) or []
-            active_headlines = {alert.get("headline") for alert in alerts_data if alert.get("headline")}
+            active_headlines = load_active_alert_headlines(now) or set()
             if not active_headlines:
                 return
-            logging.info(f"Sending {len(active_headlines)} active NWS alert reminder(s).")
-            for headline in active_headlines:
-                _broadcast_to_subscribers_with_optional_wait_warning(
-                    f"{get_alert_emoji(headline)} {headline}",
-                    "alerts",
-                    warn_queue_wait=False,
+            # Remind only of alerts already sent, and not within one interval of their last send.
+            # (The new-alert job runs in its own thread in the same second: without this, a new
+            # alert went out twice, once as "new" and once as a "reminder".)
+            min_gap = settings.WEATHER_ALERT_INTERVAL_MINS * 60 * 0.9
+            now_ts = now.timestamp()
+            with core.broadcasted_alert_lock:
+                due = sorted(
+                    h for h in active_headlines
+                    if h in core.broadcasted_alert_headlines and now_ts - core.alert_sent_at.get(h, 0) >= min_gap
                 )
+                if due:
+                    logging.info(f"Sending {len(due)} active NWS alert reminder(s).")
+                for headline in due:
+                    core.alert_sent_at[headline] = now_ts
+                    _broadcast_to_subscribers_with_optional_wait_warning(
+                        f"{get_alert_emoji(headline)} {headline}",
+                        "alerts",
+                        warn_queue_wait=False,
+                        exclude=(core.alert_suppressed.get(headline) or {}).get("nodes"),
+                    )
+                times_snapshot = dict(core.alert_sent_at)
             with core.dispatcher_state_lock:
                 core.dispatcher_state["last_nws_alert_reminder"] = now.isoformat()
+                core.dispatcher_state["alert_sent_at"] = times_snapshot
                 core.save_json(settings.DISPATCHER_STATE_FILE, core.dispatcher_state)
 
 

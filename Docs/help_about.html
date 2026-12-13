@@ -1,28 +1,113 @@
-<h2>GuardianBridge v1.4 Help</h2>
-<p>GuardianBridge uses SQLite as the single source of truth for subscribers, node status, chat, SOS events, queues, and scheduled jobs.</p>
-<h3>Core Services</h3>
+<h2>GuardianBridge Help</h2>
+<p>GuardianBridge connects the Meshtastic radio mesh to SOS response, weather alerts and email, and keeps working when the internet is down. The full printable guide is <code>/opt/GuardianBridge/Docs/OPERATOR_RUNBOOK.md</code>.</p>
+
+<h3>Is it working?</h3>
 <ul>
-  <li><code>meshtastic_dispatcher.py</code>: main radio dispatcher and queue worker.</li>
-  <li><code>email_processor.py</code>: processes inbound/outbound email via SQLite-backed queues.</li>
-  <li><code>weather_fetcher.py</code>: fetches weather/alert data for broadcasts and UI.</li>
+  <li><strong>Health lights</strong> (under the title, on every tab): Dispatcher, Radio, Mesh, Internet, NOAA Weather Radio, Email, Weather and Backups. Green is fine, amber needs a look, red is a problem, grey means not in use or not known. Hover for the reason; click to open the tab that explains it. The lights dim when the page itself stops updating. Under the lights: every weather alert in effect now, most severe first. Click an alert for its full text (what, where, when, impacts and what to do); a NOAA Weather Radio alert shows the event, area and times the radio sends.</li>
+  <li><strong>Status tab:</strong> "Dispatcher Service is ACTIVE" and "Radio: connected" green (grey "not known" while the dispatcher is stopped); the <strong>Emergency Readiness</strong> card shows internet, NOAA receiver, whether the radio is hearing other radios, reachable SOS responders, message delivery and backups.</li>
+  <li><strong>From any radio:</strong> send <code>gateway</code> as a direct message to the gateway.</li>
+  <li><strong>Admins</strong> (subscribers tagged <code>ADMIN</code>) get a daily "Daily OK" message at 08:00 by mesh and email, and are told automatically about restarts, internet loss, radio receive problems, failed messages, low disk and errors. No daily message means something is wrong.</li>
 </ul>
-<h3>Web Panels</h3>
+
+<h3>Commands (direct message to the gateway)</h3>
 <ul>
-  <li><code>map.php</code>: full admin panel (settings, users, actions, broadcast scheduling, SOS operations).</li>
-  <li><code>mop.php</code>: operator panel optimized for live monitoring and chat response.</li>
+  <li><code>SOS</code>, <code>SOSM</code> (medical), <code>SOSF</code> (fire), <code>SOSP</code> (police) + optional text: alert responders with location. <code>CLEAR</code> ends it.</li>
+  <li><code>Y</code> / <code>OK</code>: answer an SOS check-in or a welfare check. <code>HELP</code> during a welfare check raises an SOS.</li>
+  <li><code>SOS TEST</code>: users get a link test (nobody alerted); admins run a full drill.</li>
+  <li><code>suppress</code>: stop the repeats of the weather alerts active now (for you only; new alerts and one "ended" message still come). <code>unsuppress</code>: repeats back on.</li>
+  <li><code>gateway</code>: gateway status. <code>wx</code>: forecast. <code>status</code>: your settings. <code>help</code> or <code>?</code>: commands (on slow presets a short list; <code>? more</code> for all).</li>
+  <li>Responders: <code>ACK</code>, <code>RESPONDING</code>, <code>active</code>.</li>
+  <li>Admins: <code>welfare start [message]</code>, <code>welfare status</code>, <code>welfare end</code>.</li>
 </ul>
-<h3>Operational Notes</h3>
+
+<h3>How SOS is routed</h3>
 <ul>
-  <li>Command actions from web/email are queued in SQLite <code>command_jobs</code>.</li>
-  <li>Dead-letter rows are managed in SQLite <code>command_dead_letters</code>.</li>
-  <li>After changing <code>.env</code> values, restart the dispatcher service.</li>
+  <li>An SOS goes to responders tagged for its type (SOS, SOSM, SOSF, SOSP). If none are tagged, it goes to every SOS responder and admin.</li>
+  <li>If none of those radios has been heard in 6 hours (<code>SOS_RESPONDER_STALE_HOURS</code>), or nobody ACKs within the ACK timeout, the SOS goes network-wide.</li>
+  <li>Locations are sent as plain coordinates (work offline on any GPS) plus a map link.</li>
 </ul>
-<h3>Primary Runtime Paths</h3>
+
+<h3>Emergency tools</h3>
 <ul>
-  <li><code>/opt/GuardianBridge/data/guardianbridge.db</code></li>
-  <li><code>/opt/GuardianBridge/data/dispatcher_status.json</code></li>
-  <li><code>/opt/GuardianBridge/data/weather_current.json</code></li>
-  <li><code>/opt/GuardianBridge/data/weather_forecast.json</code></li>
-  <li><code>/opt/GuardianBridge/data/nws_alerts.json</code></li>
+  <li data-feature="stock"><strong>Stock tab (community stock):</strong> members send <code>STOCK</code> to offer spare supplies, tools or help, post needs (<code>STOCK NEED</code>), reserve an offer (<code>STOCK RESERVE 12</code>, held 4 hours) and confirm pickup (<code>STOCK CLAIM 12</code>); borrowed items are tracked until <code>STOCK RETURN</code>. Listings never show addresses or owners' names; pickup notes go only to the holder. <code>STOCK HAVE 13</code> tells a requester you can help; <code>STOCK RENEW 12</code> lists an expired offer again. Holders are reminded 30 minutes before a reservation ends; overdue borrowed items are flagged once to both people; picking up an item closes the matching request. The tab (also in MOP: Stock button, plus a summary in the status panel) refreshes every 30 s and shows offers, reservations (amber when ending soon), borrowed items (red when overdue), open needs and history, with search, filters and Mark picked up / Cancel reservation / Mark returned / Not returned / Remove; the people involved are told by mesh. SOS, OK and HELP always work, also in stock mode. Settings: Settings &gt; Community Stock (including words that may not be listed).</li>
+  <li><strong>Welfare tab:</strong> ask every subscriber "Are you OK?" and watch OK / HELP / no answer with last-known locations. One reminder after 30 minutes; admins get the summary when it ends.</li>
+  <li><strong>Paper roster</strong> (button in the Welfare tab): one printout of everyone's phones, address, coordinates and emergency contact, the responders for each SOS type, the mesh settings and what to do if the gateway is down. Keep it in the go-bag, private; reprint when people or details change.</li>
+  <li><strong>Join Kit</strong> (button in the Welfare tab): a printable page with the channel QR code, gateway node and command card for new users. Keep printed copies private.</li>
+  <li><strong>Missing Contact Details</strong> (top of the Users tab): everyone without a name, phone, address or location. "Ask" sends each person one radio message saying exactly what to send (at most once a day).</li>
+  <li><strong>Email check:</strong> the Readiness card shows whether email is sending and receiving; "Send test email to admins" proves it end to end. If email fails 3 times in a row (15 minutes), admins are told by mesh.</li>
+  <li><strong>Drills:</strong> an admin sends <code>SOS TEST</code> once a month; every message is marked [TEST], the public is never alerted, and the admin gets a result report.</li>
 </ul>
-<p>For full documentation, see <code>/opt/GuardianBridge/README.md</code> and <code>/opt/GuardianBridge/Docs/ARCHITECTURE.md</code>.</p>
+
+<h3>Nodes tab</h3>
+<ul>
+  <li>The mesh map and the live node list (count on the tab). <strong>Map It</strong> on a node, here or on the SOS tab, opens this tab with the map centred on that radio.</li>
+</ul>
+
+<h3>Operator screen (MOP)</h3>
+<ul>
+  <li>A <strong>red banner</strong> means the screen is NOT updating (network down, server down, login expired, or the gateway service stopped). New SOS alerts will not appear until it clears.</li>
+  <li>An <strong>amber banner</strong> means the SOS alarm cannot sound: click the page (browsers block sound until you do) or turn sound back on. Use <strong>Test SOS alarm</strong> at the start of every shift.</li>
+  <li>During an SOS the browser tab title flashes, so it is noticed even in a background tab. Drills are marked <strong>[TEST DRILL]</strong> in blue.</li>
+  <li>Each SOS card shows phone, address, last heard, who has acknowledged and who is responding, and warns when nobody has acknowledged in time.</li>
+  <li>The status panel shows readiness and any open welfare check (who needs help or has not answered).</li>
+  <li>Set an incident-screen tablet or laptop to never sleep. Desktop notifications and automatic screen-awake need HTTPS.</li>
+</ul>
+
+<h3>Radio tab</h3>
+<ul>
+  <li>Shows and changes the gateway radio's settings: names, position, channels and every device and module section (form or JSON).</li>
+  <li>A copy of all settings is saved before each change; "Backups" restores one.</li>
+  <li>LoRa, device, security, channel changes and restores are undone after 10 minutes unless you press <strong>Keep this change</strong> or the gateway hears another radio.</li>
+  <li>Settings that would cut the dispatcher off from the radio can only be changed at the server. The private key is never shown.</li>
+  <li>Firmware: Download, then Install. About 10 minutes off the mesh; the current firmware and settings are saved first, and the old firmware goes back by itself if the radio does not start. Do not unplug the radio while it runs. Not while an SOS is active.</li>
+</ul>
+
+<h3>Reports and safety</h3>
+<ul>
+  <li><strong>Printable reports:</strong> "Report" next to each SOS in the SOS tab, and "Print report" on a welfare check. Use them for shift handover and after-action reviews.</li>
+  <li>Clearing chat, the SOS log, the email queue or failed commands, and deleting a user, first saves a backup copy of the database to AutoBackUp; if it cannot, nothing is deleted. Clearing the SOS log keeps active SOS.</li>
+  <li>Panel logins stay valid for 12 hours of inactivity.</li>
+</ul>
+
+<h3>When the internet is down</h3>
+<ul>
+  <li>SOS, check-ins and mesh messages keep working. Email is queued until the internet returns.</li>
+  <li>NWS alerts stop; NOAA Weather Radio alerts continue if the RTL-SDR dongle is attached (Radio tab &gt; NOAA Weather Radio receiver).</li>
+  <li>Weather updates still go out on schedule with the last reading, labelled "Last reading ... (as of 9:00 AM)" once it is more than 2 hours old.</li>
+</ul>
+
+<h3>NOAA Weather Radio station</h3>
+<ul>
+  <li><strong>NOAA light amber "No station":</strong> the receiver has heard only static for 15 minutes, so radio alerts will not arrive. Check the antenna (vertical, clear of metal) and cable, then <strong>Scan now</strong>; the Weather radio button lets you hear what it hears. Admins are told once, and again when the station is back.</li>
+  <li><strong>Station frequency:</strong> <strong>Auto</strong> listens to the strongest of the 7 NOAA channels, which is not always your county's assigned transmitter; or choose a channel (162.400 to 162.550 MHz).</li>
+  <li><strong>&minus;0.001 / +0.001</strong> fine-tune a chosen channel (at most 0.010 MHz off) when a near station sounds weak: dongles are often slightly off frequency.</li>
+  <li><strong>Stations near this gateway</strong>: the nearest transmitters from the <a href="https://www.weather.gov/nwr/station_listing" target="_blank" rel="noopener noreferrer">NWS station listing</a> with the counties and SAME codes each serves; "use" picks one. "All stations by state" shows the whole listing, also without internet (refreshed weekly).</li>
+  <li><strong>Scan now</strong> measures every channel (about 30 seconds) and lists them strongest first; "use this" picks one. Remember Save Settings.</li>
+  <li>Changes apply within about 10 seconds without a restart. The Readiness card shows the station and (auto) or (manual).</li>
+  <li>Users and admins are told once when the internet is lost and when it is back.</li>
+</ul>
+
+<h3>Weather radio (listen live)</h3>
+<ul>
+  <li>The <strong>&#128251; Weather radio</strong> button (MAP: top right, next to Logout; MOP: operator bar, next to Log Off) plays the NOAA station the receiver is tuned to. Click again to stop.</li>
+  <li>Green = playing (a few seconds behind live). Amber = no audio: hover for the reason (no dongle, scanning, receiver stopped); it retries by itself.</li>
+  <li>After a page reload it shows "tap to resume": browsers need a click before playing sound.</li>
+  <li>Listening never affects alert decoding: the decoder always gets the untouched audio first. Up to 8 listeners at once.</li>
+</ul>
+
+<h3>Self-recovery</h3>
+<ul>
+  <li>The dispatcher restarts itself if it crashes, loses the radio, or stops responding (systemd watchdog).</li>
+  <li>Messages waiting to be sent when it stops are sent after it restarts.</li>
+  <li>Undelivered direct messages are resent when the radio is next heard (up to 5 times, for up to 12 hours; SOS messages keep their priority). Long texts are sent as numbered parts "(1/2)", "(2/2)".</li>
+  <li>The map keeps each radio's last position and last-heard time for 30 days, even if the gateway radio is replaced.</li>
+  <li>If the radio hears nothing for 2 hours, the gateway sends invisible test pings; if none is answered, admins are told to check the antenna and radio.</li>
+</ul>
+
+<h3>Services and paths</h3>
+<ul>
+  <li>Services: <code>guardianbridge</code> (dispatcher), <code>guardianbridge-noaa</code> (NOAA Weather Radio receiver). Logs: <code>journalctl -u guardianbridge</code>.</li>
+  <li>Database: <code>/opt/GuardianBridge/data/guardianbridge.db</code>. Backups: <code>/opt/GuardianBridge/AutoBackUp</code> (every 6 h) and <code>/mnt/USB/GuardianBridge-backups</code> (nightly).</li>
+  <li>Settings: Settings tab or <code>/opt/GuardianBridge/.env</code>; restart the dispatcher after changes. Saving writes a new file and swaps it in, so a power cut cannot damage it.</li>
+  <li>Panel actions are queued in SQLite <code>command_jobs</code>; failed ones appear as dead letters in the Actions tab.</li>
+</ul>

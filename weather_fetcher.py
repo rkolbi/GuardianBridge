@@ -28,6 +28,7 @@ from tzlocal import get_localzone_name
 from urllib3.util.retry import Retry
 from requests.adapters import HTTPAdapter
 import settings
+from gb_locks import acquire_instance_lock, release_instance_lock, limit_run_time, RunTimeLimit
 from pathlib import Path
 
 # Logging setup
@@ -106,10 +107,77 @@ def fetch_alerts():
     try:
         r = session.get(url, timeout=10)
         r.raise_for_status()
-        return r.json().get("features", [])
+        features = r.json().get("features")
+        if not isinstance(features, list):
+            raise ValueError("response has no 'features' list")
+        return features
     except Exception as e:
+        # Return None (not []) so the caller keeps the last known alerts
+        # instead of announcing "0 active alerts" because of a network blip.
         logging.error(f"Failed to fetch alerts: {e}")
-        return []
+        return None
+
+
+ALERT_TEXT_MAX = 8000  # one alert's description or instructions; NWS texts are normally 1-3 KB
+
+
+def _text(value, limit=ALERT_TEXT_MAX):
+    """A clean string from an NWS field (None and non-strings become ''), capped at limit."""
+    if not isinstance(value, str):
+        return ""
+    value = value.replace("\r\n", "\n").strip()
+    return value if len(value) <= limit else value[:limit].rstrip() + " ..."
+
+
+def alert_details(props):
+    """The full text of an NWS alert, for the panels' alert popup (the dispatcher ignores these)."""
+    params = props.get("parameters") if isinstance(props.get("parameters"), dict) else {}
+    nws_headline = params.get("NWSheadline")
+    if isinstance(nws_headline, list):
+        nws_headline = nws_headline[0] if nws_headline else ""
+    return {
+        "description": _text(props.get("description")),
+        "instruction": _text(props.get("instruction")),
+        "area": _text(props.get("areaDesc"), 1500),
+        "nws_headline": _text(nws_headline, 500),
+        "sent": props.get("sent"),
+        "effective": props.get("effective"),
+        "onset": props.get("onset"),
+        "urgency": _text(props.get("urgency"), 40),
+        "certainty": _text(props.get("certainty"), 40),
+        "response": _text(props.get("response"), 40),
+        "message_type": _text(props.get("messageType"), 40),
+        "status": _text(props.get("status"), 40),
+        "sender": _text(props.get("senderName"), 200),
+    }
+
+
+def update_alerts_file():
+    """Fetch NWS alerts and save them. Returns True on success, False on failure."""
+    logging.info("Fetching NWS alerts...")
+    active_alerts_from_api = fetch_alerts()
+    if active_alerts_from_api is None:
+        logging.error("Alert fetch failed; keeping previous alerts file unchanged.")
+        return False
+    parsed_alerts = []
+    for a in active_alerts_from_api:
+        props = a.get("properties") if isinstance(a, dict) else None
+        if not props:
+            continue
+        parsed_alerts.append(
+            {
+                "id": props.get("id") or a.get("id"),
+                "event": props.get("event"),
+                "headline": props.get("headline"),
+                "severity": props.get("severity"),
+                "expires": props.get("expires"),
+                "ends": props.get("ends"),
+                **alert_details(props),
+            }
+        )
+    logging.info(f"Found {len(parsed_alerts)} active alerts. Saving alerts file.")
+    save_json(settings.WEATHER_ALERTS_FILE, parsed_alerts)
+    return True
 
 # Write helpers
 def save_json(filepath, data):
@@ -119,53 +187,26 @@ def save_json(filepath, data):
         json.dump(data, f, indent=2)
     os.replace(temp_path, filepath)
 
-def acquire_lock(lock_path, max_age_seconds=1800):
-    now = time.time()
-    try:
-        fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        with os.fdopen(fd, "w") as f:
-            f.write(str(os.getpid()))
-        return True
-    except FileExistsError:
-        try:
-            age = now - os.path.getmtime(lock_path)
-        except OSError:
-            age = None
-        if age is not None and age > max_age_seconds:
-            try:
-                os.remove(lock_path)
-            except OSError:
-                return False
-            try:
-                fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-                with os.fdopen(fd, "w") as f:
-                    f.write(str(os.getpid()))
-                return True
-            except OSError:
-                return False
-        return False
-
-def release_lock(lock_path):
-    try:
-        os.remove(lock_path)
-    except OSError:
-        pass
-
 # Main logic
 if __name__ == "__main__":
     lock_path = os.path.join(settings.DATA_DIR, "weather_fetcher.lock")
-    if not acquire_lock(lock_path, max_age_seconds=1800):
+    if not acquire_instance_lock(lock_path):
         logging.warning("Weather fetcher already running. Exiting.")
         sys.exit(0)
+    limit_run_time(10 * 60, "Weather fetcher")
 
     try:
         local_tz = pytz.timezone(get_localzone_name())
         logging.info("Starting weather fetch cycle...")
+        # Alerts are the most safety-critical data: fetch them first and on their own,
+        # so a failure in points/observations/forecast can never block them.
+        alerts_ok = update_alerts_file()
+
         points = fetch_nws_points()
 
         if not points:
-            logging.critical("Could not fetch NWS point data. Aborting fetch cycle.")
-            sys.exit(1)
+            logging.critical("Could not fetch NWS point data. Skipping observations and forecast this cycle.")
+            sys.exit(0 if alerts_ok else 1)
 
         try:
             forecast_url = points.get("forecast")
@@ -220,19 +261,24 @@ if __name__ == "__main__":
                 }
                 save_json(settings.WEATHER_CURRENT_FILE, data)
             else:
-                logging.error("Could not retrieve valid observation data from any nearby station. Writing N/A.")
-                data = {
-                    "temperature_f": "N/A",
-                    "humidity": "N/A",
-                    "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                    "observation_time": None,
-                    "station_id": None,
-                    "observation_age_minutes": None,
-                }
-                save_json(settings.WEATHER_CURRENT_FILE, data)
+                # Keep the last good observation; its timestamp shows it is aging.
+                if os.path.exists(settings.WEATHER_CURRENT_FILE):
+                    logging.error("Could not retrieve valid observation data from any nearby station. Keeping last observation.")
+                else:
+                    logging.error("Could not retrieve valid observation data from any nearby station. Writing N/A.")
+                    data = {
+                        "temperature_f": "N/A",
+                        "humidity": "N/A",
+                        "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                        "observation_time": None,
+                        "station_id": None,
+                        "observation_age_minutes": None,
+                    }
+                    save_json(settings.WEATHER_CURRENT_FILE, data)
 
             if forecast_url:
                 forecast = fetch_forecast_periods(forecast_url)
+            if forecast_url and forecast:
                 forecast_data = {
                     # --- TIMESTAMP CHANGE ---
                     "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
@@ -243,19 +289,15 @@ if __name__ == "__main__":
         except Exception as e:
             logging.error(f"An error occurred during weather/forecast fetch: {e}")
 
-        logging.info("Fetching NWS alerts...")
-        active_alerts_from_api = fetch_alerts()
-        parsed_alerts = [
-            {"event": a["properties"].get("event"), "headline": a["properties"].get("headline")}
-            for a in active_alerts_from_api if a.get("properties")
-        ]
-        logging.info(f"Found {len(parsed_alerts)} active alerts. Overwriting alerts file.")
-        save_json(settings.WEATHER_ALERTS_FILE, parsed_alerts)
-        
-        try:
-            Path(settings.WEATHER_FETCHER_LASTRUN_FILE).touch()
-        except Exception as e:
-            logging.error(f"Could not create .lastrun file: {e}")
+        if alerts_ok:
+            # .lastrun marks a cycle where alerts are known-current; the admin panel
+            # health check turns yellow when it ages, which is what we want on failures.
+            try:
+                Path(settings.WEATHER_FETCHER_LASTRUN_FILE).touch()
+            except Exception as e:
+                logging.error(f"Could not create .lastrun file: {e}")
         logging.info("Weather fetch cycle complete.")
+    except RunTimeLimit:
+        pass  # logged; the next run (in 5 minutes) starts fresh
     finally:
-        release_lock(lock_path)
+        release_instance_lock(lock_path)

@@ -3,7 +3,8 @@
 
 header('Content-Type: application/json');
 require_once __DIR__ . '/../db.php';
-session_start();
+require_once __DIR__ . '/../gb_session.php';
+gb_session_start();
 $gb_perf_start = microtime(true);
 register_shutdown_function(function () use ($gb_perf_start) {
     $elapsed_ms = (microtime(true) - $gb_perf_start) * 1000;
@@ -111,6 +112,11 @@ if ($want_users) {
             'assigned_role' => $assigned_role,
             'reported_role' => $reported_role,
             'reported_role_matches' => ($reported_role !== 'Unknown' && strtoupper($assigned_role) === strtoupper($reported_role)),
+            // For the Users tab search and filters.
+            'email' => (string)($user_data['email'] ?? ''),
+            'blocked' => !empty($user_data['blocked']),
+            'last_heard' => (is_array($reported_data) && is_numeric($reported_data['lastHeard'] ?? null)) ? (int)$reported_data['lastHeard'] : null,
+            'missing' => gb_profile_gaps($node_id, $user_data, is_array($reported_data) ? $reported_data : []),
         ];
     }
 

@@ -1,10 +1,10 @@
 import json
 import logging
 import os
+import re
 import threading
 import time
 from collections import deque
-from contextlib import contextmanager
 from datetime import datetime
 from queue import Empty, Queue
 
@@ -16,6 +16,7 @@ from pubsub import pub
 from tzlocal import get_localzone_name
 
 import gb_db
+import gb_locks
 import settings
 
 # --- CONSTANTS ---
@@ -58,6 +59,30 @@ CLEAR_COMMANDS = {"CLEAR", "CANCEL", "SAFE"}
 ACK_COMMANDS = {"ACK"}
 RESPONDING_COMMANDS = {"RESPONDING"}
 CHECKIN_RESPONSES = {"Y", "YES", "OK"}
+# An SOS code followed by a non-letter (space, punctuation, digit) or end of text:
+# matches "SOS", "sosm help", "SOS: fire", but not words like "Sosa".
+_SOS_PATTERN = re.compile(r"^\s*(SOSP|SOSF|SOSM|SOS)(?![A-Z])", re.IGNORECASE)
+_FIRST_WORD_PATTERN = re.compile(r"^\s*([A-Za-z?]+)")
+
+
+def match_sos_command(text):
+    """Return the SOS code ('SOS', 'SOSM', ...) if text is an SOS, else None."""
+    match = _SOS_PATTERN.match(str(text or ""))
+    return match.group(1).upper() if match else None
+
+
+def first_command_word(text):
+    """First word of a message, upper-cased, without trailing punctuation ('ok.' -> 'OK')."""
+    match = _FIRST_WORD_PATTERN.match(str(text or ""))
+    return match.group(1).upper() if match else ""
+
+
+def is_urgent_command(text):
+    """Safety-critical messages: never rate-limited and never rerouted to tag channels."""
+    if match_sos_command(text):
+        return True
+    word = first_command_word(text)
+    return word in CLEAR_COMMANDS or word in ACK_COMMANDS or word in RESPONDING_COMMANDS or word in CHECKIN_RESPONSES
 
 
 # --- GLOBAL VARIABLES & SETUP ---
@@ -83,8 +108,40 @@ user_command_history = {}
 user_interaction_state = {}
 user_interaction_state_lock = threading.Lock()
 broadcasted_alert_headlines = set()
+# When each alert headline last went out (new-alert send or reminder), epoch seconds.
+# Guarded by broadcasted_alert_lock; saved in dispatcher_state["alert_sent_at"].
+alert_sent_at = {}
+# Members who sent SUPPRESS: no reminders of that alert for them. headline -> {"event": str,
+# "nodes": set of node ids}. Guarded by broadcasted_alert_lock; saved in
+# dispatcher_state["alert_suppressed"]. Dropped when the alert is no longer active.
+alert_suppressed = {}
 broadcasted_alert_lock = threading.Lock()
-sos_log_lock = threading.Lock()
+
+
+def restore_alert_suppressed():
+    """Load SUPPRESS choices saved before a restart (caller holds broadcasted_alert_lock)."""
+    alert_suppressed.clear()
+    saved = dispatcher_state.get("alert_suppressed")
+    if not isinstance(saved, dict):
+        return
+    for headline, entry in saved.items():
+        if isinstance(entry, dict) and isinstance(entry.get("nodes"), list) and entry["nodes"]:
+            alert_suppressed[str(headline)] = {
+                "event": str(entry.get("event") or ""),
+                "nodes": {str(n) for n in entry["nodes"]},
+            }
+sos_log_lock = threading.RLock()
+# Node IDs with an active SOS (memory cache so position packets can be checked without DB access).
+active_sos_nodes = set()
+active_sos_nodes_lock = threading.Lock()
+# Node IDs with queued undelivered DMs, and when we last retried each.
+pending_dm_nodes = set()
+pending_dm_lock = threading.Lock()
+last_dm_retry_time = {}
+# ACK/NAK results from the radio, handed off from the radio reader thread.
+delivery_events = Queue()
+delivery_stats_lock = threading.Lock()
+delivery_stats = {"delivered": 0, "implicit": 0, "failed": 0}
 process_start_ts = int(time.time())
 runtime_error_lock = threading.Lock()
 runtime_last_error = None
@@ -93,8 +150,57 @@ runtime_last_error = None
 send_queue = Queue()
 send_priority_queue = Queue()
 command_queue = Queue()
+# Incoming packets that need the database (routing, chat log, DM retries, SOS positions),
+# handed off by the radio reader thread so it never waits on the database.
+inbound_queue = Queue()
+# Node records the radio no longer knows (its node list holds ~100 nodes; a replaced radio
+# knows none) are kept, with their last position and last-heard time, for this long.
+NODE_STATUS_RETENTION_DAYS = 30
 MIN_SEND_INTERVAL_SECONDS = max(0.1, float(getattr(settings, "MIN_SEND_INTERVAL_SECONDS", 0.6)))
+# The radio's LoRa settings (spreading factor, bandwidth kHz, coding rate), read at connect,
+# used to pace sends by airtime. None (no radio, e.g. tests): pace by MIN_SEND_INTERVAL only.
+lora_params = None
+lora_preset_name = None
+# Set by the radio thread when the direct message the sender is waiting on is confirmed
+# (or refused), so the next message goes out as soon as the channel is free again.
+delivery_wait_lock = threading.Lock()
+delivery_wait_seq = 0
+delivery_wait_event = threading.Event()
+# Held while writing to the radio, so a settings change from MAP (dispatcher/radio.py) never
+# interleaves with a message being sent.
+radio_io_lock = threading.RLock()
 latency_metrics_lock = threading.Lock()
+
+# Time the sender spends deliberately waiting for the radio channel to clear (delivery pacing).
+# A message queued behind a long one waits for that on purpose; only the rest of its wait is
+# "unexpected" and counts toward the send_queue_wait_high warning.
+_pacing_lock = threading.Lock()
+_paced_total = 0.0
+_pacing_since = None
+
+
+def pacing_started():
+    global _pacing_since
+    with _pacing_lock:
+        _pacing_since = time.monotonic()
+
+
+def pacing_finished():
+    global _paced_total, _pacing_since
+    with _pacing_lock:
+        if _pacing_since is not None:
+            _paced_total += max(0.0, time.monotonic() - _pacing_since)
+        _pacing_since = None
+
+
+def paced_seconds():
+    """Total deliberate pacing so far, including a wait in progress."""
+    with _pacing_lock:
+        return _paced_total + (max(0.0, time.monotonic() - _pacing_since) if _pacing_since is not None else 0.0)
+
+
+# The warning needs this many samples: one long wait (e.g. right after a restart) is not a trend.
+SEND_QUEUE_WAIT_MIN_SAMPLES = 5
 latency_metrics = {
     "command_queue_wait_ms": deque(maxlen=256),
     "command_handler_ms": deque(maxlen=256),
@@ -103,28 +209,9 @@ latency_metrics = {
 }
 
 # --- UTILITY FUNCTIONS ---
-@contextmanager
 def file_lock(lock_file_path):
-    if os.path.exists(lock_file_path):
-        logging.warning(f"Lock file {lock_file_path} already exists. Waiting...")
-
-    retry_count = 0
-    while retry_count < 10:
-        try:
-            fd = os.open(lock_file_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            os.close(fd)
-            break
-        except FileExistsError:
-            time.sleep(0.1)
-            retry_count += 1
-    else:
-        raise TimeoutError(f"Could not acquire lock for {lock_file_path} after 1 second.")
-
-    try:
-        yield
-    finally:
-        if os.path.exists(lock_file_path):
-            os.remove(lock_file_path)
+    """Exclusive lock for a short critical section (gb_locks: released even if the process dies)."""
+    return gb_locks.file_lock(lock_file_path)
 
 
 def save_json_locked(path, data):
@@ -136,9 +223,24 @@ def save_json_locked(path, data):
         save_json(path, data)
 
 
+def update_subscriber(node_id, mutator):
+    """Change one subscriber using the latest DB copy, then refresh the in-memory cache.
+
+    Never rewrites other subscribers, so edits made in map.php/mop.php are not lost.
+    `mutator(current_dict_or_None)` returns the new dict, or None to delete.
+    """
+    with subscribers_lock:
+        result = gb_db.modify_subscriber(node_id, mutator)
+        if result is None:
+            subscribers.pop(node_id, None)
+        else:
+            subscribers[node_id] = result
+        return result
+
+
 def reload_subscribers(force=False):
     global subscribers, subscribers_mtime
-    latest_mtime = gb_db.get_subscribers_mtime()
+    latest_mtime = gb_db.get_subscribers_revision()
     if not force and subscribers_mtime is not None and latest_mtime == subscribers_mtime:
         logging.debug(f"Subscribers reload skipped (mtime unchanged: {latest_mtime}).")
         return False
@@ -189,8 +291,73 @@ def enqueue_command(sender, text, enqueued_at=None):
     command_queue.put((sender, text, queued_at))
 
 
+# --- liveness (watchdog) ---------------------------------------------------------------
+# Each worker records a heartbeat whenever its loop turns, busy or idle. The main loop
+# pings systemd's watchdog only while every heartbeat is fresh, so a hung worker or a
+# hung main loop gets the dispatcher restarted.
+WORKER_STALE_SECONDS = 600
+_heartbeats = {}
+_heartbeat_limits = {}
+last_radio_rx_ts = None
+
+
+def beat(name, stale_after=None):
+    _heartbeats[name] = time.time()
+    if stale_after is not None:
+        _heartbeat_limits[name] = stale_after
+
+
+def stale_workers(now=None):
+    now = now or time.time()
+    return sorted(
+        name
+        for name, ts in list(_heartbeats.items())
+        if now - ts > _heartbeat_limits.get(name, WORKER_STALE_SECONDS)
+    )
+
+
+def sd_notify(message):
+    """Send a message to systemd (no-op when not run by systemd with NotifyAccess)."""
+    address = os.environ.get("NOTIFY_SOCKET")
+    if not address:
+        return False
+    if address.startswith("@"):
+        address = "\0" + address[1:]
+    import socket
+
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+            sock.connect(address)
+            sock.sendall(message.encode())
+        return True
+    except OSError as e:
+        logging.error(f"Could not notify systemd ({message}): {e}")
+        return False
+
+
+def wait_for_firmware_update(max_wait_seconds=50 * 60, poll_seconds=5):
+    """Do not open the radio's port while the firmware updater is using it (MAP Radio tab)."""
+    from . import firmware
+
+    deadline = time.time() + max_wait_seconds
+    logged = False
+    while firmware.update_in_progress() and time.time() < deadline:
+        if not logged:
+            logging.warning("Radio firmware update in progress; waiting before connecting to the radio.")
+            logged = True
+        sd_notify("WATCHDOG=1")
+        time.sleep(poll_seconds)
+
+
+def note_radio_rx(ts=None):
+    """Our radio received something (any packet from another node, or an ACK)."""
+    global last_radio_rx_ts
+    last_radio_rx_ts = ts or time.time()
+
+
 def dequeue_send_job(idle_timeout_seconds=0.25):
     while True:
+        beat("sender")
         try:
             return send_priority_queue.get_nowait()
         except Empty:
@@ -288,7 +455,12 @@ def update_node_statuses(now=None):
                 role_name, snr, hops_away, lib_last_heard, lat, lon = "UNKNOWN", None, None, None, None, None
 
             with node_last_heard_cache_lock:
-                last_heard_ts = node_last_heard_cache.get(node_id, lib_last_heard)
+                cached_heard = node_last_heard_cache.get(node_id)
+            # Include the stored value so last-heard never goes backwards (after a restart the
+            # in-memory cache is empty and the radio's own record can be older).
+            stored_heard = existing_node_data.get("lastHeard")
+            heard_values = [v for v in (cached_heard, lib_last_heard, stored_heard) if isinstance(v, (int, float))]
+            last_heard_ts = max(heard_values) if heard_values else None
 
             node_status = {
                 "role": role_name,
@@ -330,7 +502,16 @@ def update_node_statuses(now=None):
                 upsert_count += 1
 
         delete_count = 0
+        cutoff = time.time() - NODE_STATUS_RETENTION_DAYS * 86400
         for stale_node_id in (existing_ids - desired_ids):
+            # Not in the radio's node list: keep the stored record (position, last heard, SOS,
+            # tag channel) unless the node has not been heard for NODE_STATUS_RETENTION_DAYS.
+            data = existing_statuses.get(stale_node_id) or {}
+            if data.get("sos") or data.get("active_tag_channel"):
+                continue
+            heard = data.get("lastHeard")
+            if isinstance(heard, (int, float)) and heard >= cutoff:
+                continue
             gb_db.delete_node_status(stale_node_id)
             delete_count += 1
 
@@ -382,7 +563,7 @@ def update_dispatcher_status(now=None):
         last_error = dict(runtime_last_error) if isinstance(runtime_last_error, dict) else None
 
     alerts = []
-    if iface is None:
+    if iface is None or check_radio_health(iface) is not None:
         alerts.append(
             {
                 "level": "critical",
@@ -462,12 +643,16 @@ def update_dispatcher_status(now=None):
                 "message": f"Command handler p95 is {command_handler_stats.get('p95_ms')}ms.",
             }
         )
-    if (send_wait_stats.get("p95_ms") or 0) >= SEND_QUEUE_WAIT_WARN_MS:
+    if (send_wait_stats.get("count") or 0) >= SEND_QUEUE_WAIT_MIN_SAMPLES and (send_wait_stats.get("p95_ms") or 0) >= SEND_QUEUE_WAIT_WARN_MS:
         alerts.append(
             {
                 "level": "warn",
                 "code": "send_queue_wait_high",
-                "message": f"Send queue wait p95 is {send_wait_stats.get('p95_ms')}ms.",
+                "message": (
+                    "Outgoing messages waited longer than expected before sending: "
+                    f"{(send_wait_stats.get('p95_ms') or 0) / 1000:.1f} s for the slowest 5% "
+                    f"(last {send_wait_stats.get('count')} messages), not counting normal radio pacing."
+                ),
             }
         )
     if (send_exec_stats.get("p95_ms") or 0) >= SEND_EXEC_WARN_MS:
@@ -490,7 +675,7 @@ def update_dispatcher_status(now=None):
             )
 
     status_data = {
-        "radio_connected": (iface is not None),
+        "radio_connected": (iface is not None and check_radio_health(iface) is None),
         "last_update": datetime.now(local_tz).isoformat(),
         "runtime": {
             "process_start_ts": process_start_ts,
@@ -519,9 +704,34 @@ def update_dispatcher_status(now=None):
             "command_handler_ms": command_handler_stats,
             "send_queue_wait_ms": send_wait_stats,
             "send_exec_ms": send_exec_stats,
+            "dm_delivery": get_delivery_stats(),
         },
     }
+    try:
+        from .health import status_snapshot
+
+        status_data["health"] = status_snapshot()
+    except Exception as e:
+        logging.debug(f"Health snapshot unavailable: {e}")
     save_json(settings.DISPATCHER_STATUS_FILE, status_data)
+
+
+def record_delivery_result(result):
+    with delivery_stats_lock:
+        delivery_stats[result] = delivery_stats.get(result, 0) + 1
+
+
+def get_delivery_stats():
+    with delivery_stats_lock:
+        return dict(delivery_stats)
+
+
+def refresh_active_sos_nodes():
+    nodes = {entry.get("node_id") for entry in (gb_db.load_active_sos_logs() or []) if entry.get("node_id")}
+    with active_sos_nodes_lock:
+        active_sos_nodes.clear()
+        active_sos_nodes.update(nodes)
+    return nodes
 
 
 def record_runtime_error(source: str, message: str) -> None:
@@ -560,6 +770,273 @@ def run_auto_db_backup(now=None):
     os.makedirs(output_dir, exist_ok=True)
     backup_path = gb_db.create_db_backup(output_dir)
     logging.info(f"Automatic DB backup completed. DB backup: {backup_path}")
+    prune_auto_db_backups(output_dir, int(getattr(settings, "AUTO_BACKUP_KEEP", 56)))
+
+
+def prune_auto_db_backups(output_dir, keep, prefix="guardianbridge_db_"):
+    """Delete the oldest automatic backups, keeping the newest `keep` files (0 = keep all)."""
+    if keep <= 0:
+        return 0
+    try:
+        backups = sorted(
+            (
+                os.path.join(output_dir, name)
+                for name in os.listdir(output_dir)
+                if name.startswith(prefix) and name.endswith(".db")
+            ),
+            key=os.path.getmtime,
+            reverse=True,
+        )
+    except OSError as e:
+        logging.warning(f"Could not list backups in {output_dir}: {e}")
+        return 0
+    removed = 0
+    for old_path in backups[keep:]:
+        try:
+            os.remove(old_path)
+            removed += 1
+            for sidecar in (old_path + "-wal", old_path + "-shm"):
+                if os.path.exists(sidecar):
+                    os.remove(sidecar)
+        except OSError as e:
+            logging.warning(f"Could not remove old backup {old_path}: {e}")
+    if removed:
+        logging.info(f"Removed {removed} old automatic DB backup(s); kept {keep}.")
+    return removed
+
+
+def fatal_exit(reason, source="fatal"):
+    """Exit with an error so systemd restarts the dispatcher, instead of running
+    in a broken state while appearing healthy."""
+    global iface
+    logging.critical(f"{reason}. Exiting so systemd can restart the dispatcher.")
+    try:
+        from .health import record_exit_reason
+
+        record_exit_reason(reason)
+    except Exception:
+        pass
+    try:
+        record_runtime_error(source, str(reason))
+        iface = None
+        update_dispatcher_status()
+    except Exception:
+        pass
+    logging.shutdown()
+    os._exit(3)
+
+
+def fatal_radio_failure(reason):
+    fatal_exit(f"Radio link lost ({reason})", source="radio:connection_lost")
+
+
+def check_radio_health(interface):
+    """Return a reason string if the radio link is dead, else None."""
+    if interface is None:
+        return "interface missing"
+    rx_thread = getattr(interface, "_rxThread", None)
+    if rx_thread is not None and not rx_thread.is_alive():
+        return "serial reader thread stopped"
+    connected = getattr(interface, "isConnected", None)
+    if connected is not None and hasattr(connected, "is_set") and not connected.is_set():
+        return "interface reports disconnected"
+    return None
+
+
+def on_connection_lost(interface=None, **kwargs):
+    fatal_radio_failure("meshtastic.connection.lost")
+
+
+def node_last_heard(node_id):
+    """Newest time (epoch seconds) the node was heard: packet cache, radio node DB or stored status."""
+    values = []
+    with node_last_heard_cache_lock:
+        values.append(node_last_heard_cache.get(node_id))
+    interface = iface
+    try:
+        node = interface.nodes.get(node_id) if interface is not None and interface.nodes else None
+        values.append((node or {}).get("lastHeard"))
+    except Exception:
+        pass
+    try:
+        values.append((gb_db.get_node_status(node_id) or {}).get("lastHeard"))
+    except Exception:
+        pass
+    values = [float(v) for v in values if isinstance(v, (int, float)) and v > 0]
+    return max(values) if values else None
+
+
+def node_is_reachable(node_id, now_ts=None):
+    """True if heard within SOS_RESPONDER_STALE_HOURS (always True when the check is disabled)."""
+    hours = int(getattr(settings, "SOS_RESPONDER_STALE_HOURS", 6) or 0)
+    if hours <= 0:
+        return True
+    heard = node_last_heard(node_id)
+    if heard is None:
+        return False
+    return (now_ts or time.time()) - heard <= hours * 3600
+
+
+RADIO_CONFIG_BACKUP_NAME = "radio_config_backup.json"
+
+
+def export_radio_config(now=None):
+    """Save the gateway radio's configuration (from memory, no radio traffic).
+
+    The file is JSON, which is also valid YAML, so a replacement radio can be set up with
+    `meshtastic --configure radio_config_backup.json`. It contains channel keys: kept 0600.
+    """
+    from google.protobuf.json_format import MessageToDict
+
+    interface = iface
+    if interface is None or getattr(interface, "localNode", None) is None:
+        return None
+    node = interface.localNode
+    config = {
+        "owner": interface.getLongName(),
+        "owner_short": interface.getShortName(),
+        "channel_url": node.getURL(),
+        "config": MessageToDict(node.localConfig, preserving_proto_field_name=True),
+        "module_config": MessageToDict(node.moduleConfig, preserving_proto_field_name=True),
+    }
+    position = ((interface.getMyNodeInfo() or {}).get("position") or {})
+    if position.get("latitude") is not None and position.get("longitude") is not None:
+        config["location"] = {"lat": position["latitude"], "lon": position["longitude"], "alt": position.get("altitude", 0)}
+    if not config["config"]:
+        logging.warning("Radio configuration not loaded yet; skipping radio config backup.")
+        return None
+
+    os.makedirs(settings.AUTO_BACKUP_DIR, exist_ok=True)
+    path = os.path.join(settings.AUTO_BACKUP_DIR, RADIO_CONFIG_BACKUP_NAME)
+    text = json.dumps(config, indent=2, sort_keys=True)
+    try:
+        with open(path) as f:
+            if f.read() == text:
+                return path  # unchanged
+    except OSError:
+        pass
+    tmp = f"{path}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+    logging.info(f"Radio configuration backed up to {path}.")
+    return path
+
+
+def _write_private(path, data, mode=0o640):
+    """Atomic write readable by the service and the web panel group only."""
+    tmp = f"{path}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    with os.fdopen(fd, "wb" if isinstance(data, bytes) else "w") as f:
+        f.write(data)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def export_join_kit(now=None):
+    """Write what a new user needs to join: primary channel link (QR), gateway node, radio settings.
+
+    Only the PRIMARY channel is included, so a printed kit never gives away secondary channels.
+    """
+    interface = iface
+    node = getattr(interface, "localNode", None)
+    if interface is None or node is None:
+        return None
+    try:
+        from meshtastic.protobuf import config_pb2 as cfg
+
+        lora = node.localConfig.lora
+        region = cfg.Config.LoRaConfig.RegionCode.Name(lora.region)
+        preset = cfg.Config.LoRaConfig.ModemPreset.Name(lora.modem_preset)
+    except Exception:
+        region = preset = "unknown"
+    primary_name = ""
+    try:
+        for channel in node.channels or []:
+            if channel.role == 1:  # PRIMARY
+                primary_name = channel.settings.name
+                break
+    except Exception:
+        pass
+    url = node.getURL(includeAll=False)
+    kit = {
+        "gateway_node_id": gateway_node_id,
+        "gateway_long_name": interface.getLongName(),
+        "gateway_short_name": interface.getShortName(),
+        "channel_name": primary_name or f"(default, {preset.replace('_', ' ').title()})",
+        "channel_url": url,
+        "region": region,
+        "modem_preset": preset,
+        "generated_at": datetime.now(local_tz).isoformat(),
+    }
+    text = json.dumps(kit, indent=2)
+    try:
+        with open(settings.JOIN_KIT_FILE) as f:
+            unchanged = f.read().split('"generated_at"')[0] == text.split('"generated_at"')[0]
+    except OSError:
+        unchanged = False
+    if unchanged and os.path.exists(settings.JOIN_QR_FILE):
+        return settings.JOIN_KIT_FILE
+    _write_private(settings.JOIN_KIT_FILE, text)
+    try:
+        import io
+
+        import pyqrcode
+
+        buf = io.BytesIO()
+        pyqrcode.create(url, error="M").svg(buf, scale=6, module_color="#000", background="#fff")
+        _write_private(settings.JOIN_QR_FILE, buf.getvalue())
+    except Exception as e:
+        logging.error(f"Could not create join QR code: {e}")
+    logging.info("Join kit updated.")
+    return settings.JOIN_KIT_FILE
+
+
+def detect_lora_params(interface):
+    """Read the radio's modem settings for airtime pacing. Falls back to LONG_FAST."""
+    global lora_params, lora_preset_name
+    from . import airtime
+
+    name, params = None, None
+    try:
+        from meshtastic.protobuf import config_pb2 as cfg
+
+        lora = interface.localNode.localConfig.lora
+        if getattr(lora, "use_preset", True):
+            name = cfg.Config.LoRaConfig.ModemPreset.Name(lora.modem_preset)
+            params = airtime.PRESETS.get(name)
+        elif lora.spread_factor and lora.bandwidth and lora.coding_rate:
+            name = f"custom SF{lora.spread_factor}/{lora.bandwidth}kHz/4:{lora.coding_rate}"
+            params = (int(lora.spread_factor), float(lora.bandwidth), int(lora.coding_rate))
+    except Exception as e:
+        logging.warning(f"Could not read the radio's modem settings: {e}")
+    if params is None:
+        name = name or "unknown"
+        params = airtime.PRESETS[airtime.DEFAULT_PRESET]
+        logging.warning(f"Modem preset {name}: pacing sends as {airtime.DEFAULT_PRESET}.")
+    lora_params, lora_preset_name = params, name
+    logging.info(
+        f"Modem {name}: a full text packet takes about {airtime.packet_seconds(200, params):.1f}s on air; "
+        "sends are paced to match."
+    )
+    return params
+
+
+def export_radio_backups(now=None):
+    """Periodic: radio configuration backup and the join kit (both read from memory)."""
+    from .radio import settings_check_pending
+
+    if settings_check_pending():
+        # Just after a firmware update the settings are not checked yet: keep the last good backup.
+        logging.info("Radio backup skipped until the settings are checked after the firmware update.")
+        return
+    export_radio_config(now)
+    try:
+        export_join_kit(now)
+    except Exception as e:
+        logging.error(f"Could not update join kit: {e}", exc_info=True)
 
 
 def run_periodic_task(target_func, interval_seconds, name):
@@ -567,6 +1044,8 @@ def run_periodic_task(target_func, interval_seconds, name):
         logging.error(f"Invalid interval for periodic task '{name}': {interval_seconds}. Task will not start.")
         return
     logging.info(f"Starting periodic task '{name}' with interval of {interval_seconds} seconds.")
+    heartbeat = f"task:{name}"
+    beat(heartbeat, stale_after=max(3 * interval_seconds, WORKER_STALE_SECONDS))
     while True:
         try:
             now = datetime.now(local_tz)
@@ -575,6 +1054,7 @@ def run_periodic_task(target_func, interval_seconds, name):
         except Exception as e:
             logging.error(f"Error in periodic task '{name}': {e}", exc_info=True)
             record_runtime_error(f"periodic:{name}", str(e))
+        beat(heartbeat)
 
         time.sleep(interval_seconds - (time.time() % interval_seconds))
 
@@ -582,11 +1062,23 @@ def run_periodic_task(target_func, interval_seconds, name):
 def main():
     global iface, subscribers, dispatcher_state, gateway_node_id, broadcasted_alert_headlines
     from .commands import command_processor_worker, handle_temp_group_expiry, process_command_jobs
-    from .messaging import broadcast_to_subscribers, on_meshtastic_message, sender_thread_worker
+    from .messaging import (
+        inbound_worker,
+        load_pending_dm_nodes,
+        on_meshtastic_message,
+        process_delivery_events,
+        prune_failed_dms,
+        restore_journaled_messages,
+        sender_thread_worker,
+    )
+    from .health import announce_startup, run_health_monitor
+    from .welfare import run_welfare_tasks
+    from .stock import run_stock_tasks
+    from .radio import run_radio_tasks
     from .sos import handle_active_sos_tasks
     from .weather import (
-        get_alert_emoji,
         handle_custom_broadcasts,
+        handle_new_alert_broadcast,
         handle_daily_forecasts,
         handle_nws_alert_broadcasts,
         handle_periodic_weather_broadcasts,
@@ -594,12 +1086,16 @@ def main():
 
     try:
         gb_db.ensure_db()
-        iface = SerialInterface()
+        port = getattr(settings, "MESHTASTIC_PORT", None)
+        wait_for_firmware_update()
+        logging.info(f"Connecting to Meshtastic radio on {port or 'auto-detected port'}...")
+        iface = SerialInterface(devPath=port) if port else SerialInterface()
         logging.info("Waiting for Meshtastic interface to initialize...")
         time.sleep(2)
         node_num_int = iface.myInfo.my_node_num
         gateway_node_id = f"!{node_num_int:08x}"
         logging.info(f"Dispatcher started. Gateway Node ID: {gateway_node_id}")
+        detect_lora_params(iface)
     except Exception as e:
         logging.critical(f"Failed to connect to Meshtastic device: {e}", exc_info=True)
         record_runtime_error("startup:meshtastic_connect", str(e))
@@ -607,25 +1103,33 @@ def main():
         exit(1)
 
     pub.subscribe(on_meshtastic_message, "meshtastic.receive")
+    pub.subscribe(on_connection_lost, "meshtastic.connection.lost")
 
     reload_subscribers(force=True)
     dispatcher_state = load_json(settings.DISPATCHER_STATE_FILE) or {}
+    sd_notify("READY=1")
+    sd_notify("WATCHDOG=1")
+    load_pending_dm_nodes()
+    # Messages that were still waiting when the dispatcher last stopped go out first.
+    restore_journaled_messages()
+    try:
+        active_nodes = refresh_active_sos_nodes()
+        if active_nodes:
+            logging.warning(f"{len(active_nodes)} SOS alert(s) still active from before restart: {sorted(active_nodes)}")
+    except Exception as e:
+        logging.error(f"Could not load active SOS list: {e}")
 
-    logging.info("Performing initial broadcast of active NWS alerts...")
-    initial_alerts = load_json(settings.WEATHER_ALERTS_FILE) or []
-    initial_headlines = {alert.get("headline") for alert in initial_alerts if alert.get("headline")}
-    if initial_headlines:
-        for headline in initial_headlines:
-            broadcast_to_subscribers(
-                f"{get_alert_emoji(headline)} {headline}",
-                "alerts",
-                warn_queue_wait=False,
-            )
-        with broadcasted_alert_lock:
-            broadcasted_alert_headlines.update(initial_headlines)
-        logging.info(f"Broadcasted and initialized with {len(broadcasted_alert_headlines)} known alerts.")
-    else:
-        logging.info("No active NWS alerts found on startup.")
+    # Restore which alerts were already sent so a restart/reboot does not repeat them.
+    with broadcasted_alert_lock:
+        broadcasted_alert_headlines.clear()
+        broadcasted_alert_headlines.update(dispatcher_state.get("broadcasted_alert_headlines") or [])
+        saved_times = dispatcher_state.get("alert_sent_at")
+        alert_sent_at.clear()
+        if isinstance(saved_times, dict):
+            alert_sent_at.update({str(k): float(v) for k, v in saved_times.items() if isinstance(v, (int, float))})
+        restore_alert_suppressed()
+    logging.info(f"Restored {len(broadcasted_alert_headlines)} previously broadcast alert(s); sending any new ones...")
+    handle_new_alert_broadcast()
 
     now = datetime.now(local_tz)
     logging.info("Performing initial broadcast of weather conditions...")
@@ -635,8 +1139,15 @@ def main():
     sender_thread = threading.Thread(target=sender_thread_worker, daemon=True)
     sender_thread.start()
 
+    try:
+        announce_startup()
+    except Exception as e:
+        logging.error(f"Could not send startup notice: {e}", exc_info=True)
+
     command_processor_thread = threading.Thread(target=command_processor_worker, daemon=True)
     command_processor_thread.start()
+    inbound_thread = threading.Thread(target=inbound_worker, name="inbound", daemon=True)
+    inbound_thread.start()
 
     auto_backup_interval_seconds = max(0, int(getattr(settings, "AUTO_BACKUP_INTERVAL_HOURS", 6))) * 3600
     command_job_poll_seconds = max(0.1, float(getattr(settings, "COMMAND_JOB_POLL_SECONDS", 0.5)))
@@ -647,9 +1158,11 @@ def main():
             args=(lambda now: process_command_jobs(max_jobs=command_job_batch_size), command_job_poll_seconds, "process_command_jobs"),
             daemon=True,
         ),
+        threading.Thread(target=run_periodic_task, args=(process_delivery_events, 2, "process_delivery_events"), daemon=True),
         threading.Thread(target=run_periodic_task, args=(update_node_statuses, 30, "update_node_statuses"), daemon=True),
         threading.Thread(target=run_periodic_task, args=(lambda now: reload_subscribers(force=False), 30, "reload_subscribers"), daemon=True),
         threading.Thread(target=run_periodic_task, args=(handle_temp_group_expiry, 3600, "handle_temp_group_expiry"), daemon=True),
+        threading.Thread(target=run_periodic_task, args=(prune_failed_dms, 3600, "prune_failed_dms"), daemon=True),
         threading.Thread(
             target=run_periodic_task,
             args=(
@@ -675,11 +1188,17 @@ def main():
             daemon=True,
         ),
         threading.Thread(target=run_periodic_task, args=(handle_active_sos_tasks, 60, "handle_active_sos_tasks"), daemon=True),
+        threading.Thread(target=run_periodic_task, args=(handle_new_alert_broadcast, 60, "handle_new_alert_broadcast"), daemon=True),
         threading.Thread(target=run_periodic_task, args=(handle_nws_alert_broadcasts, 60, "handle_nws_alert_broadcasts"), daemon=True),
         threading.Thread(target=run_periodic_task, args=(handle_periodic_weather_broadcasts, 60, "handle_periodic_weather_broadcasts"), daemon=True),
         threading.Thread(target=run_periodic_task, args=(handle_daily_forecasts, 60, "handle_daily_forecasts"), daemon=True),
         threading.Thread(target=run_periodic_task, args=(handle_custom_broadcasts, 60, "handle_custom_broadcasts"), daemon=True),
         threading.Thread(target=run_periodic_task, args=(update_dispatcher_status, 30, "update_dispatcher_status"), daemon=True),
+        threading.Thread(target=run_periodic_task, args=(run_health_monitor, 60, "run_health_monitor"), daemon=True),
+        threading.Thread(target=run_periodic_task, args=(run_welfare_tasks, 60, "run_welfare_tasks"), daemon=True),
+        threading.Thread(target=run_periodic_task, args=(run_stock_tasks, 60, "run_stock_tasks"), daemon=True),
+        threading.Thread(target=run_periodic_task, args=(run_radio_tasks, 30, "run_radio_tasks"), daemon=True),
+        threading.Thread(target=run_periodic_task, args=(export_radio_backups, 6 * 3600, "export_radio_config"), daemon=True),
     ]
     if auto_backup_interval_seconds > 0:
         tasks.append(
@@ -691,15 +1210,35 @@ def main():
         )
 
     for task in tasks:
+        task_args = getattr(task, "_args", ())
+        if len(task_args) >= 3:
+            task.name = f"task:{task_args[2]}"
         task.start()
+
+    essential_threads = {"sender": sender_thread, "command processor": command_processor_thread, "inbound": inbound_thread}
+    for task in tasks:
+        essential_threads[task.name] = task
 
     try:
         while True:
-            time.sleep(3600)
+            time.sleep(15)
+            radio_problem = check_radio_health(iface)
+            if radio_problem:
+                fatal_radio_failure(radio_problem)
+            dead = [name for name, thread in essential_threads.items() if not thread.is_alive()]
+            if dead:
+                fatal_exit(f"Worker thread(s) stopped unexpectedly: {', '.join(dead)}", source="watchdog:thread_died")
+            hung = stale_workers()
+            if hung:
+                fatal_exit(f"Worker(s) stopped responding: {', '.join(hung)}", source="watchdog:hung")
+            # All workers alive and turning: tell systemd we are healthy. If this loop
+            # itself hangs, the pings stop and systemd restarts the dispatcher.
+            sd_notify("WATCHDOG=1")
     except KeyboardInterrupt:
         logging.info("KeyboardInterrupt detected. Shutting down...")
     finally:
         enqueue_command(None, None)
+        inbound_queue.put(None)
         send_priority_queue.put(None)
         send_queue.put(None)
         iface_ref = iface

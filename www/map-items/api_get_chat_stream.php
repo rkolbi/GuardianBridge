@@ -1,6 +1,7 @@
 <?php
 
-session_start();
+require_once __DIR__ . '/../gb_session.php';
+gb_session_start();
 
 $is_map_admin = isset($_SESSION['map_loggedin']) && $_SESSION['map_loggedin'] === true;
 $is_mop_operator = isset($_SESSION['mop_loggedin']) && $_SESSION['mop_loggedin'] === true;

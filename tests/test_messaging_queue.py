@@ -101,7 +101,20 @@ class MessagingQueueTests(unittest.TestCase):
         self.messaging.gb_db._initialized = False
         self.messaging.gb_db.ensure_db()
 
+        # These module attributes are shared with every other test: restore them afterwards.
+        for obj, name in (
+            (self.core, "MIN_SEND_INTERVAL_SECONDS"),
+            (self.core, "log_channel_message"),
+            (self.core, "send_queue"),
+            (self.core, "iface"),
+            (self.messaging, "send_meshtastic_message"),
+            (self.messaging, "DM_RETRY_DELAY_SECONDS"),
+            (self.core, "lora_params"),
+        ):
+            self.addCleanup(setattr, obj, name, getattr(obj, name))
         self.core.MIN_SEND_INTERVAL_SECONDS = 0
+        self.messaging.DM_RETRY_DELAY_SECONDS = 0  # the retry pause has its own tests
+        self.core.lora_params = None
         self.core.log_channel_message = lambda *args, **kwargs: None
         self.core.send_queue = Queue()
 

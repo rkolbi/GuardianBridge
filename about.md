@@ -1,8 +1,8 @@
 # GuardianBridge - About
 
-![MOP Home Display](Docs/Images/MOP-HOME-DISPLAY.JPG)
+![MOP operator screen](Docs/Images/v1.6/mop-home.png)
 MOP Home Display: The live Mesh Operator Panel view used for real-time monitoring, incident awareness, and rapid response actions.
-![MAP Status](Docs/Images/MAP-STATUS.JPG)
+![MAP Status](Docs/Images/v1.6/map-status.png)
 MAP Status: The Admin Panel status dashboard showing system health, node visibility, and operational state at a glance.
 
 GuardianBridge is a community-resilience communications suite that keeps people connected when traditional infrastructure fails. It pairs long-range LoRa mesh radios (Meshtastic) with a local server to provide messaging, alerts, and coordination even when cellular or broadband are down. When internet is available (for example, via satellite), the system bridges to email and weather services; when it is not, it still operates locally on the mesh.
@@ -16,6 +16,9 @@ GuardianBridge is a self-contained gateway and operations platform for Meshtasti
 3. A full SOS incident-response workflow.
 4. A web-based admin dashboard and a live operator console.
 5. Optional email bridging to and from the mesh.
+6. NOAA Weather Radio alerts from an RTL-SDR dongle, which keep working without internet (station Auto or Manual).
+7. Disaster tools: welfare checks, SOS drills, a readiness card, admin notices, and printouts (Join Kit, paper roster, incident reports).
+8. Community stock: members share and find supplies, tools and help over the mesh (`stock`), with a live view in MAP and MOP.
 
 The system is built to run 24/7 on low-power hardware (for example, a Raspberry Pi) and keep functioning even if parts of the stack go offline.
 
@@ -97,6 +100,9 @@ The operator console also provides:
 
 GuardianBridge also performs active welfare check-ins during an SOS. It periodically pings the sender and, if there is no response after multiple attempts, automatically escalates the alert as UNRESPONSIVE for responders.
 
+![MOP during two SOS](Docs/Images/v1.6/close-mop-newsos.png)
+*MOP during two SOS: flashing banner, the senders in red, one card per SOS with the person's details.*
+
 ## Mapping and Location
 
 Nodes can be placed using:
@@ -154,7 +160,7 @@ Rollback procedure (single command):
 
 Below are the user-facing commands that can be sent as Direct Messages to the gateway over the mesh, and what each does. For structured commands, you can use either `/` or `,` as separators (spaces after separators are accepted but not required).
 
-1. `help` or `?` - Shows a list of available commands. Examples: `help`, `?`
+1. `help` or `?` - Shows a list of available commands (a one-message summary on slow modem presets; `? more` for the full list). Examples: `help`, `?`, `? more`
 2. `subscribe` - Subscribes you to all automated broadcasts. Example: `subscribe`
 3. `unsubscribe` - Unsubscribes you from all broadcasts. Example: `unsubscribe`
 4. `status` - Shows your current name, subscription settings, and assigned tags. Example: `status`
@@ -180,6 +186,13 @@ Below are the user-facing commands that can be sent as Direct Messages to the ga
 24. `block/email@addr.com` - Admin only. Adds an email address to the blocklist. Examples: `block/spam@example.com`, `block,spam@example.com`, `block spam@example.com`
 25. `unblock/email@addr.com` - Admin only. Removes an email address from the blocklist. Examples: `unblock/spam@example.com`, `unblock,spam@example.com`, `unblock spam@example.com`
 26. `hello` or `hi` - Returns server name/version, local server time, current weather, and forecast. Examples: `hello`, `hi`
+27. `Y` / `YES` / `OK` - Answers an SOS check-in or a welfare check. Example: `OK`
+28. `SOS TEST` - Link test: confirms the gateway hears you; nobody is alerted. From an admin, a full SOS drill marked [TEST]. Example: `SOS TEST`
+29. `gateway` or `gw` - Gateway status (radio, internet, NOAA receiver, active alerts and SOS). Example: `gateway`
+30. `welfare start` / `welfare status` / `welfare end` - Admin only. Runs a welfare check; members answer `OK` or `HELP` (HELP raises an SOS). Example: `welfare start`
+31. `stock` - Community stock: offer, need, available, reserve, claim, release, return, have, renew, mine. `stock` alone shows the menu. Examples: `stock offer/10 gal water/share/Community Hub`, `stock available`, `stock reserve 12`
+
+Texts too long for one radio packet arrive as numbered parts ending "(1/2)", "(2/2)".
 
 Temporary groups are stored separately from permanent profile tags and automatically close after inactivity based on `TEMP_GROUP_TTL_DAYS` (default: 14 days). Activity includes join, leave, and send events. Admins can control temporary-group state with `tagshut`, `tagopen`, and `tagkill`.
 
@@ -192,15 +205,16 @@ MAP and MOP include dead-letter queue management in Actions (requeue/delete), an
 MAP and MOP manual service triggers (weather fetch, email processing) plus MAP database maintenance (backup/restore/vacuum) are now queued as SQLite dispatcher command jobs for safer execution without web-side service control.
 
 ## Appendix: About Image Notes
-![MAP Login](Docs/Images/MAP-LOGIN.JPG)
+Screenshots of v1.6 from a demo gateway (made-up members, masked positions).
+![MAP admin sign-in](Docs/Images/v1.6/close-map-login.png)
 This is the administrative authentication boundary for the web control plane. Friendly in layout but strict in effect, it protects privileged operations that can alter queue state, subscriber records, and runtime behavior.
-![MAP Status Extended](Docs/Images/MAP-STATUS-EXTENDED.JPG)
+![MAP Status](Docs/Images/v1.6/map-status.png)
 This view packages advanced health and freshness signals into a readable operator dashboard. It helps teams verify that background jobs are current and that queue or service anomalies are detected early.
-![MAP Users Edit](Docs/Images/MAP-USERS-EDIT.JPG)
+![MAP user editor](Docs/Images/v1.6/close-user-edit.png)
 This editor is where subscriber metadata becomes operationally useful data. Accurate profile, coordinate, and contact fields improve routing decisions, map rendering quality, and SOS responder context.
-![MOP Home Display](Docs/Images/MOP-HOME-DISPLAY.JPG)
+![MOP operator screen](Docs/Images/v1.6/mop-home.png)
 This is the live operations surface for fast situational awareness. It merges map state, node activity, and service health in a way that supports quick technical decisions without overwhelming the operator.
-![MOP Home SOS Panel](Docs/Images/MOP-HOME-SOS-PANEL.JPG)
+![SOS Incident Command](Docs/Images/v1.6/map-sos.png)
 The SOS panel is optimized for incident urgency and response velocity. It keeps critical alert context visible so acknowledgement and escalation actions can happen quickly and consistently.
-![MOP Chat User DM](Docs/Images/MOP-CHAT-USER-DM.JPG)
+![MOP Chat](Docs/Images/v1.6/mop-chat.png)
 This direct-message path is the precise channel for user-specific coordination. It is especially helpful for technical triage, targeted instructions, and confirmation loops that should not appear in public channel traffic.

@@ -13,6 +13,7 @@ _initialized = False
 
 
 def _get_conn():
+    """Open a new private connection (caller closes it)."""
     conn = sqlite3.connect(settings.DB_PATH, timeout=5, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout=5000")
@@ -20,17 +21,70 @@ def _get_conn():
     return conn
 
 
+# One reusable connection per thread. Opening a connection (plus PRAGMAs) for every
+# query was the dispatcher's main DB overhead. The cached connection is replaced if
+# DB_PATH changes, if the database file is replaced (different inode), or after any
+# error, so a broken handle is never reused.
+_thread_state = threading.local()
+
+
+def _db_file_identity(path):
+    try:
+        st = os.stat(path)
+        return (st.st_dev, st.st_ino)
+    except OSError:
+        return None
+
+
+def _drop_thread_conn():
+    conn = getattr(_thread_state, "conn", None)
+    _thread_state.conn = None
+    _thread_state.key = None
+    if conn is not None:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def _thread_conn():
+    path = settings.DB_PATH
+    key = (path, _db_file_identity(path))
+    conn = getattr(_thread_state, "conn", None)
+    if conn is None or getattr(_thread_state, "key", None) != key or key[1] is None:
+        _drop_thread_conn()
+        conn = _get_conn()
+        _thread_state.conn = conn
+        _thread_state.key = (path, _db_file_identity(path))
+    return conn
+
+
 @contextmanager
 def _conn():
-    conn = _get_conn()
+    depth = getattr(_thread_state, "depth", 0)
+    if depth > 0:
+        # Nested use on the same thread joins the outer transaction; the outer block commits.
+        _thread_state.depth = depth + 1
+        try:
+            yield _thread_state.conn
+        finally:
+            _thread_state.depth = depth
+        return
+
+    conn = _thread_conn()
+    _thread_state.depth = 1
     try:
         yield conn
         conn.commit()
-    except Exception:
-        conn.rollback()
+    except BaseException:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        _drop_thread_conn()
         raise
     finally:
-        conn.close()
+        _thread_state.depth = 0
 
 
 def init_db():
@@ -46,6 +100,28 @@ def init_db():
             )
             """
         )
+        # Change counter for subscribers. Triggers fire for every writer (dispatcher,
+        # map.php, mop.php), so readers can detect any insert/update/delete reliably,
+        # including deletes and multiple edits within the same second.
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS gb_meta (
+                key TEXT PRIMARY KEY,
+                value INTEGER NOT NULL DEFAULT 0
+            )
+            """
+        )
+        conn.execute("INSERT OR IGNORE INTO gb_meta (key, value) VALUES ('subscribers_rev', 0)")
+        for event in ("INSERT", "UPDATE", "DELETE"):
+            conn.execute(
+                f"""
+                CREATE TRIGGER IF NOT EXISTS subscribers_rev_{event.lower()}
+                AFTER {event} ON subscribers
+                BEGIN
+                    UPDATE gb_meta SET value = value + 1 WHERE key = 'subscribers_rev';
+                END
+                """
+            )
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS node_status (
@@ -153,6 +229,41 @@ def init_db():
         conn.execute("CREATE INDEX IF NOT EXISTS idx_command_dead_letters_created_at ON command_dead_letters(created_at)")
         conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS outgoing_mesh (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                priority INTEGER NOT NULL DEFAULT 0,
+                payload_json TEXT NOT NULL,
+                created_at REAL NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS welfare_checks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                started_at INTEGER NOT NULL,
+                started_by TEXT NOT NULL,
+                message TEXT NOT NULL,
+                closed_at INTEGER,
+                closed_by TEXT
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS welfare_responses (
+                check_id INTEGER NOT NULL,
+                node_id TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                sent_at INTEGER NOT NULL,
+                responded_at INTEGER,
+                reminded_at INTEGER,
+                PRIMARY KEY (check_id, node_id)
+            )
+            """
+        )
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS command_jobs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 command_id TEXT NOT NULL UNIQUE,
@@ -174,6 +285,84 @@ def init_db():
         conn.execute("CREATE INDEX IF NOT EXISTS idx_command_jobs_status_available ON command_jobs(status, available_at, id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_command_jobs_lease_until ON command_jobs(lease_until)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_command_jobs_updated_at ON command_jobs(updated_at)")
+        # Community stock: offers and needs, reservations, stock-mode sessions, need/offer
+        # match notices already sent, and the history of every change (dispatcher/stock.py).
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS stock_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                owner_node_id TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                description TEXT NOT NULL,
+                offer_type TEXT NOT NULL DEFAULT 'share',
+                location_label TEXT NOT NULL DEFAULT '',
+                notes TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL,
+                available_until INTEGER,
+                return_by INTEGER,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            )
+            """
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_stock_items_status ON stock_items(kind, status)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_stock_items_owner ON stock_items(owner_node_id)")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS stock_reservations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                stock_item_id INTEGER NOT NULL,
+                reserver_node_id TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'active',
+                reserved_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL,
+                claimed_at INTEGER,
+                released_at INTEGER,
+                expired_at INTEGER,
+                returned_at INTEGER
+            )
+            """
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_stock_res_item ON stock_reservations(stock_item_id, status)")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS stock_sessions (
+                node_id TEXT PRIMARY KEY,
+                mode_until INTEGER NOT NULL,
+                step TEXT NOT NULL DEFAULT '',
+                draft_json TEXT NOT NULL DEFAULT '{}'
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS stock_matches (
+                need_id INTEGER NOT NULL,
+                offer_id INTEGER NOT NULL,
+                notified_at INTEGER NOT NULL,
+                PRIMARY KEY (need_id, offer_id)
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS stock_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                stock_item_id INTEGER NOT NULL,
+                actor TEXT NOT NULL,
+                action TEXT NOT NULL,
+                details TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL
+            )
+            """
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_stock_events_item ON stock_events(stock_item_id)")
+        res_cols = {row["name"] for row in conn.execute("PRAGMA table_info(stock_reservations)").fetchall()}
+        if "reminded_at" not in res_cols:
+            conn.execute("ALTER TABLE stock_reservations ADD COLUMN reminded_at INTEGER")
+        item_cols = {row["name"] for row in conn.execute("PRAGMA table_info(stock_items)").fetchall()}
+        if "overdue_notified_at" not in item_cols:
+            conn.execute("ALTER TABLE stock_items ADD COLUMN overdue_notified_at INTEGER")
         cols = conn.execute("PRAGMA table_info(temp_groups)").fetchall()
         col_names = {row["name"] for row in cols}
         if "locked" not in col_names:
@@ -256,6 +445,54 @@ def replace_subscribers(data):
                 "INSERT OR REPLACE INTO subscribers (node_id, data_json, updated_at) VALUES (?, ?, ?)",
                 (node_id, json.dumps(sub), now),
             )
+
+
+def modify_subscriber(node_id, mutator):
+    """Atomically read-modify-write a single subscriber row.
+
+    `mutator` receives the current stored dict (or None if absent) and returns:
+      - a dict  -> stored as the new row
+      - None    -> row is deleted
+    Returns whatever the mutator returned.
+
+    BEGIN IMMEDIATE takes the write lock before reading, so a concurrent edit
+    from map.php/mop.php cannot be overwritten with stale data.
+    """
+    ensure_db()
+    conn = _get_conn()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT data_json FROM subscribers WHERE node_id = ?", (node_id,)).fetchone()
+        current = None
+        if row:
+            try:
+                decoded = json.loads(row["data_json"])
+                current = decoded if isinstance(decoded, dict) else {}
+            except (TypeError, ValueError):
+                current = {}
+        result = mutator(current)
+        if result is None:
+            if row:
+                conn.execute("DELETE FROM subscribers WHERE node_id = ?", (node_id,))
+        else:
+            conn.execute(
+                "INSERT OR REPLACE INTO subscribers (node_id, data_json, updated_at) VALUES (?, ?, ?)",
+                (node_id, json.dumps(result), int(time.time())),
+            )
+        conn.commit()
+        return result
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def get_subscribers_revision():
+    ensure_db()
+    with _conn() as conn:
+        row = conn.execute("SELECT value FROM gb_meta WHERE key = 'subscribers_rev'").fetchone()
+    return int(row["value"]) if row else 0
 
 
 def get_subscribers_mtime():
@@ -563,7 +800,7 @@ def fetch_failed_dm_for_node(node_id):
     ensure_db()
     with _conn() as conn:
         rows = conn.execute(
-            "SELECT id, data_json FROM failed_dm_queue ORDER BY id ASC"
+            "SELECT id, data_json, created_at FROM failed_dm_queue ORDER BY id ASC"
         ).fetchall()
     matched = []
     for row in rows:
@@ -573,8 +810,37 @@ def fetch_failed_dm_for_node(node_id):
             data = {}
         if data.get("destination_id") == node_id:
             data["id"] = row["id"]
+            data["_created_at"] = row["created_at"]  # when it (last) failed
             matched.append(data)
     return matched
+
+
+def failed_dm_exists(node_id, text):
+    """True if this exact text is already queued for retry to node_id."""
+    return any(m.get("text") == text for m in fetch_failed_dm_for_node(node_id))
+
+
+def delete_failed_dm_matching(node_id, text):
+    """Remove queued retries of this text to node_id (it was confirmed). Returns the count."""
+    ids = [m["id"] for m in fetch_failed_dm_for_node(node_id) if m.get("text") == text]
+    delete_failed_dm(ids)
+    return len(ids)
+
+
+def list_failed_dm_node_ids():
+    """Node IDs that currently have queued (undelivered) DMs."""
+    ensure_db()
+    with _conn() as conn:
+        rows = conn.execute("SELECT data_json FROM failed_dm_queue").fetchall()
+    node_ids = set()
+    for row in rows:
+        try:
+            dest = json.loads(row["data_json"]).get("destination_id")
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if dest:
+            node_ids.add(dest)
+    return node_ids
 
 
 def delete_failed_dm(ids):
@@ -583,6 +849,15 @@ def delete_failed_dm(ids):
         return
     with _conn() as conn:
         conn.executemany("DELETE FROM failed_dm_queue WHERE id = ?", [(i,) for i in ids])
+
+
+def prune_failed_dm(max_age_seconds):
+    """Delete queued DMs older than max_age_seconds. Returns how many were removed."""
+    ensure_db()
+    cutoff = int(time.time()) - int(max_age_seconds)
+    with _conn() as conn:
+        cur = conn.execute("DELETE FROM failed_dm_queue WHERE created_at < ?", (cutoff,))
+        return cur.rowcount or 0
 
 
 def clear_failed_dm_queue():
@@ -842,6 +1117,18 @@ def claim_next_command_job(lease_seconds=30, now_ts=None):
     lease_until = now + lease
 
     with _conn() as conn:
+        # Fast path: most polls find nothing. Check without taking the write lock.
+        pending = conn.execute(
+            """
+            SELECT 1 FROM command_jobs
+            WHERE (status = 'queued' AND available_at <= ?)
+               OR (status = 'running' AND lease_until > 0 AND lease_until <= ?)
+            LIMIT 1
+            """,
+            (now, now),
+        ).fetchone()
+        if not pending:
+            return None
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
             """
@@ -1257,6 +1544,13 @@ def create_db_backup(output_dir, filename_prefix="guardianbridge_db", now_ts=Non
             dst_conn.execute("PRAGMA busy_timeout=15000")
             with dst_conn:
                 src_conn.backup(dst_conn)
+            # Make the backup a single self-contained file (no -wal/-shm side files).
+            dst_conn.execute("PRAGMA journal_mode=DELETE")
+            try:
+                # Personal data: readable by the service and web panel group only.
+                os.chmod(backup_path, 0o640)
+            except OSError:
+                pass
             return backup_path
         except sqlite3.OperationalError as exc:
             last_error = exc
@@ -1326,3 +1620,159 @@ def restore_database_from_backup(source_db_path, retries=5):
                 src_conn.close()
 
     raise RuntimeError(f"Unable to restore database from backup: {last_error}")
+
+
+# --- welfare checks ---------------------------------------------------------------
+
+WELFARE_STATUSES = ("pending", "ok", "help")
+
+
+def create_welfare_check(started_by, message, node_ids, now_ts=None):
+    """Open a welfare check for the given nodes. Returns the new check id.
+
+    Any check still open is closed first, so there is only ever one open check.
+    """
+    ensure_db()
+    now_ts = int(now_ts if now_ts is not None else time.time())
+    with _conn() as conn:
+        conn.execute(
+            "UPDATE welfare_checks SET closed_at = ?, closed_by = ? WHERE closed_at IS NULL",
+            (now_ts, "superseded"),
+        )
+        cur = conn.execute(
+            "INSERT INTO welfare_checks (started_at, started_by, message) VALUES (?, ?, ?)",
+            (now_ts, str(started_by), str(message)),
+        )
+        check_id = cur.lastrowid
+        conn.executemany(
+            "INSERT OR IGNORE INTO welfare_responses (check_id, node_id, status, sent_at) VALUES (?, ?, 'pending', ?)",
+            [(check_id, str(n), now_ts) for n in node_ids],
+        )
+    return check_id
+
+
+def get_open_welfare_check():
+    ensure_db()
+    with _conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM welfare_checks WHERE closed_at IS NULL ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def get_latest_welfare_check():
+    ensure_db()
+    with _conn() as conn:
+        row = conn.execute("SELECT * FROM welfare_checks ORDER BY id DESC LIMIT 1").fetchone()
+    return dict(row) if row else None
+
+
+def list_welfare_responses(check_id):
+    ensure_db()
+    with _conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM welfare_responses WHERE check_id = ? ORDER BY node_id", (int(check_id),)
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_welfare_response(check_id, node_id):
+    ensure_db()
+    with _conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM welfare_responses WHERE check_id = ? AND node_id = ?", (int(check_id), str(node_id))
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def set_welfare_response(check_id, node_id, status, now_ts=None):
+    """Record an answer. 'help' always wins; 'ok' never overwrites 'help'. Returns True if changed."""
+    if status not in WELFARE_STATUSES:
+        raise ValueError(f"invalid welfare status {status!r}")
+    ensure_db()
+    now_ts = int(now_ts if now_ts is not None else time.time())
+    with _conn() as conn:
+        if status == "help":
+            cur = conn.execute(
+                "UPDATE welfare_responses SET status = 'help', responded_at = ? WHERE check_id = ? AND node_id = ? AND status != 'help'",
+                (now_ts, int(check_id), str(node_id)),
+            )
+        else:
+            cur = conn.execute(
+                "UPDATE welfare_responses SET status = ?, responded_at = ? WHERE check_id = ? AND node_id = ? AND status = 'pending'",
+                (status, now_ts, int(check_id), str(node_id)),
+            )
+        return cur.rowcount > 0
+
+
+def mark_welfare_reminded(check_id, node_ids, now_ts=None):
+    ensure_db()
+    now_ts = int(now_ts if now_ts is not None else time.time())
+    with _conn() as conn:
+        conn.executemany(
+            "UPDATE welfare_responses SET reminded_at = ? WHERE check_id = ? AND node_id = ?",
+            [(now_ts, int(check_id), str(n)) for n in node_ids],
+        )
+
+
+def close_welfare_check(check_id, closed_by, now_ts=None):
+    ensure_db()
+    now_ts = int(now_ts if now_ts is not None else time.time())
+    with _conn() as conn:
+        cur = conn.execute(
+            "UPDATE welfare_checks SET closed_at = ?, closed_by = ? WHERE id = ? AND closed_at IS NULL",
+            (now_ts, str(closed_by), int(check_id)),
+        )
+        return cur.rowcount > 0
+
+
+# --- outgoing mesh message journal ---------------------------------------------------
+# Every queued radio message is written here and removed once it has been handled, so
+# messages still waiting when the dispatcher stops are sent after it restarts.
+
+def journal_outgoing_mesh(payload, priority=False, created_at=None):
+    ensure_db()
+    with _conn() as conn:
+        cur = conn.execute(
+            "INSERT INTO outgoing_mesh (priority, payload_json, created_at) VALUES (?, ?, ?)",
+            (1 if priority else 0, json.dumps(payload), float(created_at if created_at is not None else time.time())),
+        )
+        return cur.lastrowid
+
+
+def delete_outgoing_mesh(journal_id):
+    ensure_db()
+    with _conn() as conn:
+        conn.execute("DELETE FROM outgoing_mesh WHERE id = ?", (int(journal_id),))
+
+
+def load_outgoing_mesh():
+    """All journaled messages, priority first, oldest first."""
+    ensure_db()
+    with _conn() as conn:
+        rows = conn.execute(
+            "SELECT id, priority, payload_json, created_at FROM outgoing_mesh ORDER BY priority DESC, id ASC"
+        ).fetchall()
+    out = []
+    for r in rows:
+        try:
+            payload = json.loads(r["payload_json"])
+        except (TypeError, ValueError):
+            payload = None
+        out.append({"id": r["id"], "priority": bool(r["priority"]), "payload": payload, "created_at": r["created_at"]})
+    return out
+
+
+def count_outgoing_mesh():
+    ensure_db()
+    with _conn() as conn:
+        row = conn.execute("SELECT COUNT(1) AS cnt FROM outgoing_mesh").fetchone()
+    return int((row["cnt"] if row else 0) or 0)
+
+
+def oldest_outgoing_email_ts():
+    """created_at (epoch seconds) of the oldest email still waiting to be sent, or None."""
+    ensure_db()
+    with _conn() as conn:
+        row = conn.execute("SELECT MIN(created_at) AS ts FROM outgoing_emails").fetchone()
+    return row["ts"] if row and row["ts"] is not None else None

@@ -1,14 +1,17 @@
 import re
 import unittest
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from map_source import map_source, mop_source  # noqa: E402
 
 
 class ReleaseReadinessTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.repo_root = Path(__file__).resolve().parents[1]
-        cls.map_php = (cls.repo_root / "www" / "map.php").read_text(encoding="utf-8")
-        cls.mop_php = (cls.repo_root / "www" / "mop.php").read_text(encoding="utf-8")
+        cls.map_php = map_source(cls.repo_root)  # map.php with its parts inlined
+        cls.mop_php = mop_source(cls.repo_root)  # mop.php with its parts inlined
         cls.nodes_api_php = (cls.repo_root / "www" / "map-items" / "api_get_nodes.php").read_text(encoding="utf-8")
         cls.preflight_py = (cls.repo_root / "scripts" / "pre_release_preflight.py").read_text(encoding="utf-8")
         cls.healthcheck_py = (cls.repo_root / "scripts" / "healthcheck_guardianbridge.py").read_text(encoding="utf-8")

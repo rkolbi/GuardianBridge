@@ -1,6 +1,7 @@
 <?php
 
-session_start();
+require_once __DIR__ . '/../gb_session.php';
+gb_session_start();
 $gb_perf_start = microtime(true);
 register_shutdown_function(function () use ($gb_perf_start) {
     $elapsed_ms = (microtime(true) - $gb_perf_start) * 1000;

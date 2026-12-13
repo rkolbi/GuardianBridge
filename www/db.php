@@ -154,6 +154,11 @@ function gb_init_db(PDO $pdo) {
     }
 }
 
+// Snapshot of subscribers as last loaded by this request. gb_replace_subscribers()
+// compares against it and writes only the rows this request changed, so it cannot
+// overwrite changes the dispatcher (or another browser) saved in the meantime.
+$GLOBALS['gb_subscribers_snapshot'] = null;
+
 function gb_load_subscribers() {
     $pdo = gb_db();
     $rows = $pdo->query('SELECT node_id, data_json FROM subscribers')->fetchAll(PDO::FETCH_ASSOC);
@@ -162,6 +167,7 @@ function gb_load_subscribers() {
         $decoded = json_decode($row['data_json'], true);
         $data[$row['node_id']] = is_array($decoded) ? $decoded : [];
     }
+    $GLOBALS['gb_subscribers_snapshot'] = $data;
     return $data;
 }
 
@@ -200,14 +206,49 @@ function gb_load_subscribers_by_ids(array $node_ids) {
 
 function gb_replace_subscribers(array $subs) {
     $pdo = gb_db();
-    $pdo->beginTransaction();
-    $pdo->exec('DELETE FROM subscribers');
-    $stmt = $pdo->prepare('INSERT OR REPLACE INTO subscribers (node_id, data_json, updated_at) VALUES (?, ?, ?)');
+    $snapshot = $GLOBALS['gb_subscribers_snapshot'] ?? null;
     $now = time();
-    foreach ($subs as $node_id => $data) {
-        $stmt->execute([$node_id, json_encode($data), $now]);
+
+    if (!is_array($snapshot)) {
+        // No earlier load in this request: we cannot tell what changed, so fall back
+        // to a full replace (previous behavior).
+        $pdo->beginTransaction();
+        try {
+            $pdo->exec('DELETE FROM subscribers');
+            $stmt = $pdo->prepare('INSERT OR REPLACE INTO subscribers (node_id, data_json, updated_at) VALUES (?, ?, ?)');
+            foreach ($subs as $node_id => $data) {
+                $stmt->execute([(string)$node_id, json_encode($data), $now]);
+            }
+            $pdo->commit();
+        } catch (Throwable $e) {
+            $pdo->rollBack();
+            throw $e;
+        }
+        $GLOBALS['gb_subscribers_snapshot'] = $subs;
+        return;
     }
-    $pdo->commit();
+
+    $pdo->beginTransaction();
+    try {
+        $upsert = $pdo->prepare('INSERT OR REPLACE INTO subscribers (node_id, data_json, updated_at) VALUES (?, ?, ?)');
+        $delete = $pdo->prepare('DELETE FROM subscribers WHERE node_id = ?');
+        foreach ($subs as $node_id => $data) {
+            $node_id = (string)$node_id;
+            if (!array_key_exists($node_id, $snapshot) || $snapshot[$node_id] !== $data) {
+                $upsert->execute([$node_id, json_encode($data), $now]);
+            }
+        }
+        foreach ($snapshot as $node_id => $_unused) {
+            if (!array_key_exists($node_id, $subs)) {
+                $delete->execute([(string)$node_id]);
+            }
+        }
+        $pdo->commit();
+    } catch (Throwable $e) {
+        $pdo->rollBack();
+        throw $e;
+    }
+    $GLOBALS['gb_subscribers_snapshot'] = $subs;
 }
 
 function gb_delete_subscriber($node_id) {
@@ -330,6 +371,11 @@ function gb_load_active_sos_logs() {
 function gb_clear_sos_logs() {
     $pdo = gb_db();
     $pdo->exec('DELETE FROM sos_log');
+}
+
+/** Delete closed SOS records only; active SOS are still being handled by the dispatcher. Returns rows deleted. */
+function gb_clear_closed_sos_logs() {
+    return intval(gb_db()->exec('DELETE FROM sos_log WHERE active = 0'));
 }
 
 function gb_load_dispatcher_jobs() {
@@ -809,6 +855,13 @@ function gb_get_env_value($key, $default = '') {
     return $default;
 }
 
+/** Community stock on/off (MAP > Settings > Community Stock; same rule as settings.py, on by
+ * default). Turned off, MAP and MOP act as if the feature did not exist. */
+function gb_stock_enabled() {
+    $value = strtolower(trim(trim((string)gb_get_env_value('STOCK_ENABLED', '')), "\"'"));
+    return $value === '' || in_array($value, ['true', '1', 't', 'yes'], true);
+}
+
 function gb_record_login_failure($panel, $principal, $remote_addr, $created_at = null) {
     $pdo = gb_db();
     $panel_clean = substr(trim((string)$panel), 0, 32);
@@ -1034,4 +1087,211 @@ function gb_prune_audit_logs($retention_days = null, $max_rows = null) {
     ];
 }
 
-?>
+/**
+ * Latest welfare check with every answer (null if none yet or the dispatcher has
+ * not created the welfare tables). Rows: node_id, status, sent_at, responded_at, reminded_at.
+ */
+function gb_load_welfare_view() {
+    try {
+        $pdo = gb_db();
+        $check = $pdo->query('SELECT * FROM welfare_checks ORDER BY id DESC LIMIT 1')->fetch(PDO::FETCH_ASSOC);
+        if (!$check) {
+            return null;
+        }
+        $stmt = $pdo->prepare('SELECT node_id, status, sent_at, responded_at, reminded_at FROM welfare_responses WHERE check_id = ?');
+        $stmt->execute([intval($check['id'])]);
+        $check['responses'] = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        return $check;
+    } catch (Throwable $e) {
+        return null;
+    }
+}
+
+
+/** Community stock for MAP: live listings, reservations, borrowed items, needs and history.
+ *  Returns null when the tables do not exist yet (dispatcher not restarted since the update). */
+function gb_load_stock_view() {
+    try {
+        $pdo = gb_db();
+        $res_join = "LEFT JOIN stock_reservations r ON r.stock_item_id = i.id AND r.status IN ('active', 'claimed')";
+        $cols = "i.*, r.reserver_node_id, r.status AS res_status, r.reserved_at, r.expires_at, r.claimed_at";
+        $view = [];
+        $view['offers'] = $pdo->query("SELECT $cols FROM stock_items i $res_join WHERE i.kind = 'offer' AND i.status IN ('available', 'reserved') ORDER BY i.status DESC, i.id DESC")->fetchAll(PDO::FETCH_ASSOC);
+        $view['borrowed'] = $pdo->query("SELECT $cols FROM stock_items i $res_join WHERE i.kind = 'offer' AND i.status = 'claimed' AND i.offer_type = 'borrow' ORDER BY i.return_by ASC")->fetchAll(PDO::FETCH_ASSOC);
+        $view['needs'] = $pdo->query("SELECT * FROM stock_items WHERE kind = 'need' AND status = 'open' ORDER BY id DESC")->fetchAll(PDO::FETCH_ASSOC);
+        $view['history'] = $pdo->query("SELECT e.*, i.description, i.kind FROM stock_events e LEFT JOIN stock_items i ON i.id = e.stock_item_id ORDER BY e.id DESC LIMIT 40")->fetchAll(PDO::FETCH_ASSOC);
+        $counts = [];
+        foreach ($pdo->query("SELECT kind, status, COUNT(*) AS n FROM stock_items GROUP BY kind, status")->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $counts[$row['kind'] . ':' . $row['status']] = intval($row['n']);
+        }
+        $view['counts'] = $counts;
+        return $view;
+    } catch (Throwable $e) {
+        return null;
+    }
+}
+
+
+/** Missing contact details (same rules as dispatcher/profiles.py). */
+function gb_profile_gaps($node_id, array $sub, array $status) {
+    $missing = [];
+    $name = trim((string)($sub['name'] ?? ''));
+    if ($name === '' || $name === $node_id) { $missing[] = 'name'; }
+    if (trim((string)($sub['phone_1'] ?? '')) === '' && trim((string)($sub['phone_2'] ?? '')) === '') { $missing[] = 'phone'; }
+    $addr = $sub['address'] ?? '';
+    $street = is_array($addr) ? trim((string)($addr['street'] ?? '')) : trim((string)$addr);
+    if ($street === '') { $missing[] = 'address'; }
+    $lat = $status['latitude'] ?? null;
+    $lon = $status['longitude'] ?? null;
+    if (!is_numeric($lat) || !is_numeric($lon) || (floatval($lat) == 0.0 && floatval($lon) == 0.0)) { $missing[] = 'location'; }
+    return $missing;
+}
+
+
+/** Row count for the tables an admin can clear from the panels (used in confirmations and the audit log). */
+function gb_count_rows($what) {
+    $sql = [
+        'chat' => 'SELECT COUNT(1) FROM chat_log',
+        'sos_closed' => 'SELECT COUNT(1) FROM sos_log WHERE active = 0',
+        'sos_active' => 'SELECT COUNT(1) FROM sos_log WHERE active = 1',
+        'email_queue' => 'SELECT COUNT(1) FROM outgoing_emails',
+        'email_quarantine' => 'SELECT COUNT(1) FROM outgoing_emails_quarantine',
+        'dead_letters' => 'SELECT COUNT(1) FROM command_dead_letters',
+        'subscribers' => 'SELECT COUNT(1) FROM subscribers',
+    ][$what] ?? null;
+    if ($sql === null) {
+        return null;
+    }
+    try {
+        return intval(gb_db()->query($sql)->fetchColumn());
+    } catch (Throwable $e) {
+        return null;
+    }
+}
+
+/**
+ * Save a consistent copy of the database before a destructive panel action.
+ * Returns the backup path, or null if no copy could be made (the caller must then not delete anything).
+ */
+function gb_backup_before_change($reason) {
+    $dir = dirname(dirname(gb_db_path())) . '/AutoBackUp';
+    if (!is_dir($dir) || !is_writable($dir)) {
+        error_log('GuardianBridge: backup folder not writable: ' . $dir);
+        return null;
+    }
+    $safe_reason = preg_replace('/[^a-z_]/', '', strtolower((string)$reason)) ?: 'change';
+    $path = $dir . '/guardianbridge_db_pre_' . $safe_reason . '_' . gmdate('Ymd_His') . '.db';
+    try {
+        if (file_exists($path)) {
+            @unlink($path);
+        }
+        $stmt = gb_db()->prepare('VACUUM INTO ?');
+        $stmt->execute([$path]);
+        @chmod($path, 0660);
+        return is_file($path) && filesize($path) > 0 ? $path : null;
+    } catch (Throwable $e) {
+        error_log('GuardianBridge: backup before ' . $safe_reason . ' failed: ' . $e->getMessage());
+        return null;
+    }
+}
+
+
+// --- Incident reports (MAP > printable report) ---------------------------------------
+
+function gb_load_sos_log_by_id($id) {
+    $stmt = gb_db()->prepare('SELECT id, data_json, active, created_at FROM sos_log WHERE id = ?');
+    $stmt->execute([intval($id)]);
+    $row = $stmt->fetch(PDO::FETCH_ASSOC);
+    if (!$row) {
+        return null;
+    }
+    $entry = json_decode($row['data_json'], true);
+    $entry = is_array($entry) ? $entry : [];
+    $entry['id'] = intval($row['id']);
+    $entry['active'] = !empty($row['active']);
+    $entry['created_at'] = intval($row['created_at']);
+    return $entry;
+}
+
+/** Chat messages logged between two epoch times (oldest first). */
+function gb_load_chat_between($from_ts, $to_ts) {
+    $stmt = gb_db()->prepare('SELECT data_json, created_at FROM chat_log WHERE created_at BETWEEN ? AND ? ORDER BY id ASC');
+    $stmt->execute([intval($from_ts), intval($to_ts)]);
+    $out = [];
+    foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+        $m = json_decode($row['data_json'], true);
+        if (is_array($m)) {
+            $m['created_at'] = intval($row['created_at']);
+            $out[] = $m;
+        }
+    }
+    return $out;
+}
+
+/** created_at of the oldest chat message still kept (the log keeps only recent messages). */
+function gb_oldest_chat_ts() {
+    $ts = gb_db()->query('SELECT MIN(created_at) FROM chat_log')->fetchColumn();
+    return $ts === null || $ts === false ? null : intval($ts);
+}
+
+function gb_load_audit_between($from_ts, $to_ts, array $targets = []) {
+    $stmt = gb_db()->prepare('SELECT created_at, actor, panel, action, target FROM audit_log WHERE created_at BETWEEN ? AND ? ORDER BY id ASC');
+    $stmt->execute([intval($from_ts), intval($to_ts)]);
+    $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    if (!$targets) {
+        return $rows;
+    }
+    return array_values(array_filter($rows, function ($r) use ($targets) { return in_array((string)$r['target'], $targets, true); }));
+}
+
+function gb_load_welfare_check($id) {
+    try {
+        $pdo = gb_db();
+        $stmt = $pdo->prepare('SELECT * FROM welfare_checks WHERE id = ?');
+        $stmt->execute([intval($id)]);
+        $check = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$check) {
+            return null;
+        }
+        $stmt = $pdo->prepare('SELECT node_id, status, sent_at, responded_at, reminded_at FROM welfare_responses WHERE check_id = ?');
+        $stmt->execute([intval($check['id'])]);
+        $check['responses'] = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        return $check;
+    } catch (Throwable $e) {
+        return null;
+    }
+}
+
+/**
+ * Replace a file all at once: write a temporary file next to it, flush it to disk, then rename
+ * it over the original. A power cut or full disk leaves either the old file or the new one,
+ * never a truncated one. Keeps the original file's permission bits.
+ */
+function gb_atomic_write($path, $content, &$error_detail = '') {
+    $error_detail = '';
+    $dir = dirname($path);
+    $tmp = @tempnam($dir, '.' . basename($path) . '.tmp');
+    if ($tmp === false || dirname($tmp) !== $dir) {
+        if ($tmp !== false) { @unlink($tmp); }
+        $error_detail = "cannot create a temporary file in " . $dir;
+        return false;
+    }
+    $fh = @fopen($tmp, 'wb');
+    $ok = $fh !== false
+        && @fwrite($fh, $content) === strlen($content)
+        && @fflush($fh)
+        && (!function_exists('fsync') || @fsync($fh));
+    if ($fh !== false) { @fclose($fh); }
+    if ($ok) {
+        $perms = @fileperms($path);
+        @chmod($tmp, $perms !== false ? ($perms & 0777) : 0660);
+        $ok = @rename($tmp, $path);
+    }
+    if (!$ok) {
+        $last = error_get_last();
+        $error_detail = "write failed" . (is_array($last) && !empty($last['message']) ? " (" . $last['message'] . ")" : '');
+        @unlink($tmp);
+        return false;
+    }
+    return true;
+}

@@ -16,13 +16,129 @@ GuardianBridge is split into a core dispatcher package and supporting scripts. T
 - SOS workflow, responder coordination, escalations, and SOS log updates.
 
 `dispatcher/weather.py`
-- Weather formatting, forecasts, alert broadcasts, and scheduled messages.
+- Weather formatting, forecasts, alert broadcasts, and scheduled messages. Reminders repeat
+  only alerts already sent and not within one interval of their last send
+  (`alert_sent_at` in dispatcher_state).
 
 `dispatcher/messaging.py`
 - Meshtastic send queue, retries, and message routing.
+- Threads: the radio library's reader thread calls `on_meshtastic_message`, which does memory
+  work only: last-heard, and SOS / CLEAR / ACK / check-in replies straight onto the command
+  queue. Everything needing the database (other routing, chat log, queued-DM retries, SOS
+  position updates) goes to the `inbound` worker in arrival order. The command worker runs
+  commands; the sender thread sends (priority queue first). All are watched by the main loop.
+- Texts over 200 bytes are sent as numbered parts ending `(1/2)`: the radio refuses more
+  than 233 bytes and encrypted DMs need 16 of them.
+- Undelivered DMs (`failed_dm_queue`) are retried when the node is next heard (not on its
+  ACKs of our own traffic), no sooner than 5 min after the failure (1 min for priority), at
+  most 5 times; they keep their priority, expire 12 h after the first failure, are queued once
+  per text, and are dropped if a later try is confirmed.
+- Sends are paced by airtime (`dispatcher/airtime.py`, modem preset read from the radio at
+  connect): after a tracked DM the sender waits for its ACK or the estimated time for the
+  packet plus the ACK. A radio cannot listen while it transmits, so sending faster made
+  delivered messages look failed (lost ACKs) on LONG_SLOW.
 
 `dispatcher/email_queue.py`
 - Outgoing email task creation for standard and SOS notifications.
+
+`dispatcher/health.py`, `dispatcher/welfare.py`, `dispatcher/profiles.py`
+- Readiness/health checks and admin notices, welfare checks, missing contact details.
+
+`dispatcher/stock.py`
+- Community stock (STOCK command): offers, needs, reservations, pickups, borrowed-item returns,
+  keyword matching of needs to offers, expiry (periodic task `run_stock_tasks`, every minute).
+  Tables `stock_items`, `stock_reservations`, `stock_sessions` (stock mode and step-by-step
+  entry, separate from tag channels), `stock_matches`, `stock_events` (history). Reserving is a
+  conditional UPDATE, so two members cannot hold the same item. Message routing
+  (`messaging._route_incoming_command`) sends stock-mode input as `stock/>text`, after the
+  urgent SOS/CLEAR/ACK/check-in path. Panel operator actions arrive as `stock_admin` command jobs.
+- Panels: `www/map-items/api_get_stock.php` (JSON for MAP and MOP, login required),
+  `www/map-items/api_stock_action.php` (POST with CSRF token; queues `stock_admin`, writes the
+  audit log) and `www/map-items/stock_view.js` (the shared live view; builds the page with text
+  nodes only, so member-written text is never parsed as HTML).
+
+`noaa_same_receiver.py` (service `guardianbridge-noaa`)
+- NOAA Weather Radio SAME decoder: every NWR-SAME event code, originators, partial-county
+  location codes (PSSCCC), area names from `nwr_stations.py`. Station mode Auto (scan, strongest)
+  or Manual (`NOAA_FREQUENCY_MODE`, `NOAA_FREQUENCY_MHZ`, a channel fine-tuned up to 0.010 MHz
+  in 0.001 steps), with `SAME_FIPS_CODES` re-read from `.env` every 10 s; MAP's
+  "Scan now" writes `data/noaa_scan_request`. Writes `same_alerts.json` (read by
+  `dispatcher/weather.py`) and `same_receiver_status.json` (read by `dispatcher/health.py`).
+- `noaa_audio.py` (in the receiver, `NOAA_AUDIO_ENABLED` / `NOAA_SIGNAL_CHECK`): `relay()` copies `rtl_fm` -> `multimon-ng`
+  with blocking writes exactly like the direct pipe, then offers whole samples to `AudioTap.feed()`,
+  which never blocks (drops instead). `AudioTap` serves `data/noaa_audio.sock` (0660, group www-data,
+  up to 8 listeners, slow ones dropped) and runs `ffmpeg` (voice filter + noise reduction, MP3 32k)
+  only while someone listens; a failed encoder is retried after 30 s. It refuses a socket another
+  receiver serves and recreates its own if removed. `www/map-items/api_noaa_audio.php` (MAP/MOP
+  session) gives the button's status JSON and streams the socket as audio/mpeg.
+  `SignalMonitor` takes an 8 s sample a minute (same non-blocking feed) and scores the envelope
+  variation (std/mean of 50 ms RMS): static 0.02-0.06, a station 0.20+. 15 min with every sample
+  below 0.10 = `signal: "none"` in `same_receiver_status.json`; one sample from 0.15 = `"heard"`.
+  `dispatcher/health.py` passes it (and `mode`) into the health snapshot: amber NOAA light, readiness
+  text, `gateway` reply, daily message, admin notice `noaa_no_signal` / `noaa_signal_back`.
+- Weather alert popup: `weather_fetcher.py` saves each NWS alert's full text in `nws_alerts.json`
+  (`description`, `instruction`, `area`, `nws_headline`, `sent`/`effective`/`onset`, `urgency`,
+  `certainty`, `response`, `sender`; text fields capped at 8,000 characters). The dispatcher reads only
+  `headline`, `event` and `source`. `www/map-items/weather_alerts.php` gives every active alert a
+  16-hex `key` (sha1 of source and alert id); `api_weather_alert.php?key=` (MAP/MOP session) returns
+  that alert's details, and `wx_alert_popup.js` (both panels) opens them for any `[data-wx-alert]`
+  element, inserting alert text only as text.
+
+`nwr_stations.py`, `nwr_stations.json`, `scripts/update_nwr_stations.py`
+- The NWS NOAA Weather Radio station listing (all transmitters in the U.S. States and Districts
+  and Territories sections, from weather.gov's ccl-data.js): shipped copy plus a weekly refresh
+  into `data/nwr_stations.json` (checked before replacing). MAP: Radio > NOAA Weather Radio receiver
+  (nearest stations) and `map.php?view=nwr_stations`; helpers in `www/map-items/nwr_stations.php`.
+
+`dispatcher/radio.py`
+- MAP's Radio tab. Writes `data/radio_status.json` (all settings without the private key, a
+  field schema, firmware, pending undo, last result, backups) every 30 s when it changes.
+  Applies `radio` command jobs (`op`: section, channel, owner, position, restore, reboot, keep,
+  undo; queued with one attempt) under `core.radio_io_lock`, which the sender also holds.
+  Saves `AutoBackUp/radio_config_before_*.json` (0600) before each change. LoRa/device/security/
+  channel changes and restores write `data/radio_undo.json`; after 10 minutes the backup is
+  restored unless kept or `core.last_radio_rx_ts` is newer than the change. Lockout settings are
+  refused in `blocked_reason`. Firmware release check: GitHub API, daily, offline-tolerant.
+
+`dispatcher/firmware.py`, `scripts/radio_firmware_update.py`
+- Radio firmware update (ESP32 radios). `firmware_download` (radio job) stages the board's app
+  image in `data/firmware/` after checking the release zip's SHA-256 (GitHub digest) and the
+  image's MD5 (board `.mt.json`). MAP writes `data/radio_update_request.json`;
+  `guardianbridge-radio-update.path` starts the `.service`, which stops the dispatcher, runs the
+  updater (holds `data/radio_update.lock`; the dispatcher waits for it before connecting), and
+  starts the dispatcher again. Updater: partition table must match the manifest; settings
+  snapshot, app0 and settings partition read back to `data/firmware/backup/`; `esptool
+  write-flash 0x10000` only; radio must boot and report the version, else the old app0 is written
+  back. Progress/result in `data/radio_update_state.json` (MAP's Firmware card, `www/map-items/radio_fw_card.php`,
+  is fetched with the rest of the Radio tab from `api_radio_tab.php` every 3 s and swaps the card in place until the dispatcher reports the result); `radio_update_running.json` lets an
+  interrupted run resume (at most twice). After restart the dispatcher compares key settings
+  with the snapshot and restores them if needed (`radio.check_after_firmware_update`).
+
+`scripts/dispatcher_restart.py`
+- MAP Settings > Restart dispatcher writes `data/dispatcher_restart_request.json`;
+  `guardianbridge-restart.path` starts `guardianbridge-restart.service`, whose unprivileged
+  script refuses during an active SOS, a firmware update, or within 3 minutes of the last restart
+  (`data/dispatcher_restart_state.json`); only if allowed does the fixed privileged
+  `ExecStartPost` restart guardianbridge.
+
+`www/map.php` (MAP) and its parts
+- map.php keeps login, shared helpers, the POST/redirect flow and the page frame. Each tab's markup
+  is in `www/map-items/map_tabs/<tab>.php`, its form actions in `www/map-items/map_actions/*.php`,
+  and the page script in `www/map-items/map_script.php`, all required by map.php in place (same
+  variables). Each part returns 404 unless map.php defined `GB_MAP` first.
+
+`www/mop.php` (MOP) and its parts
+- Same layout as MAP: panel dialogs in `www/map-items/mop_panels/`, form and background actions in
+  `www/map-items/mop_actions/`, page styles in `mop_style.php`, script in `mop_script.php`; each part
+  returns 404 unless mop.php defined `GB_MOP`. Sign-in lockout for both panels: `www/gb_login_guard.php`.
+
+`scripts/copy_backups_to_usb.py`, `scripts/restore_drill.py`
+- Nightly (03:30) copy to the backup drive: newest verified DB backup, `.env`, radio settings and a
+  rebuild kit (Docs/REBUILD.md). Daily (04:15) restore drill of both copies; result on the Readiness card.
+
+`scripts/build_map_css.mjs`
+- Builds `www/map-items/map.css`, the Tailwind CSS MAP uses, ahead of time (MAP no longer loads
+  the 400 KB Tailwind runtime). Rerun after adding classes; a panel test fails until you do.
 
 `gb_db.py`
 - SQLite access layer for high-traffic data.
@@ -36,7 +152,7 @@ GuardianBridge is split into a core dispatcher package and supporting scripts. T
 5. Weather and alert broadcasts are handled in `dispatcher/weather.py`.
 6. Status and metrics are written to `data/dispatcher_status.json` for the admin panel.
 
-## Database Layout (v1.4.0)
+## Database Layout (v1.5.0 and later)
 
 SQLite is used for runtime state in `data/guardianbridge.db`:
 
@@ -47,13 +163,22 @@ SQLite is used for runtime state in `data/guardianbridge.db`:
 - `dispatcher_jobs` (JSON per row, ordered by `position`)
 - `outgoing_emails` (JSON per row)
 - `outgoing_emails_quarantine` (JSON per row, pruned by retention limit)
-- `failed_dm_queue` (JSON per row)
+- `failed_dm_queue` (JSON per row: text, first-failure time, attempts, priority; retried when the
+  node is heard, at most 5 times, pruned after 12 h)
+- `outgoing_mesh` (journal of mesh messages not yet sent; restored after a restart)
 - `temp_groups` (temporary tag-group membership/lifecycle)
 - `command_jobs` (queued command payloads with lease/retry status)
 - `command_receipts` (duplicate-suppression receipt history)
 - `command_dead_letters` (invalid/exhausted command payloads)
 - `audit_log` (MAP/MOP high-impact action trail)
 - `login_failures` (web authentication rate-limit state)
+- `welfare_checks`, `welfare_responses` (welfare check rounds and each member's answer)
+- `stock_items`, `stock_reservations`, `stock_sessions`, `stock_matches`, `stock_events`
+  (community stock: listings, holds, stock-mode sessions, need/offer notices sent, history)
+- `gb_meta` (internal bookkeeping such as the subscribers revision)
+
+`node_status` rows are kept for 30 days after a node was last heard, even when the gateway
+radio's own node list (about 100 nodes) no longer has it.
 
 JSON remains in use for caches and status files such as `dispatcher_state.json`, `dispatcher_status.json`, `weather_*.json`, and `nws_alerts.json`.
 
@@ -79,4 +204,5 @@ WHERE t.tag = 'SOSM' AND s.blocked = 0;
 1. Add handler to `dispatcher/commands.py`
 2. Register in `COMMAND_HANDLERS`
 3. Update help text
-4. Add tests in `tests/test_dispatcher.py`
+4. Add tests in `tests/` (see `tests/test_dispatcher_review.py` for the shared setup) and run
+   `.venv/bin/python -m unittest discover -v`

@@ -24,21 +24,55 @@ import re
 from datetime import datetime, timezone
 import smtplib
 from email.mime.text import MIMEText
+import email.errors
 import sys
 import settings
 from pathlib import Path
 from tzlocal import get_localzone_name
 from imap_tools import MailBox, AND
+
+# A dropped link (e.g. a Starlink outage) must not hang a run: a hung run holds the instance
+# lock and every later run skips until the lock goes stale.
+IMAP_TIMEOUT_SECONDS = 30
+SMTP_TIMEOUT_SECONDS = 60  # a hung mail server must not hold up the run (SOS emails wait behind it)
+# An email that fails to process stays unread and is tried again next run, at most this many times.
+EMAIL_MAX_ATTEMPTS = 3
+# An outgoing email the mail server refuses for good (or that cannot be built) is tried this many
+# runs, then moved to the quarantine (MAP, Actions tab) so it cannot hold up the rest of the queue.
+EMAIL_SEND_MAX_ATTEMPTS = 3
 from bs4 import BeautifulSoup
 import pytz
 from dateutil.tz import gettz
 
-from contextlib import contextmanager
 import gb_db
+from gb_locks import file_lock, acquire_instance_lock, release_instance_lock, limit_run_time, RunTimeLimit
 # Logging setup
 logging.basicConfig(level=getattr(logging, settings.LOG_LEVEL, "INFO"), format="%(asctime)s [%(levelname)s] %(message)s")
 
 VALID_COMMANDS = {"subscribe", "unsubscribe", "alerts on", "alerts off", "weather on", "weather off", "forecasts on", "forecasts off", "status", "help", "?", "name"}
+
+def record_email_result(direction, ok, error=None, now=None):
+    """Remember whether sending ("send") or checking mail ("receive") worked, for the
+    dispatcher's health check and the MAP readiness card. Never raises."""
+    try:
+        now_iso = (now or datetime.now(timezone.utc)).isoformat()
+        path = settings.EMAIL_STATUS_FILE
+        with file_lock(path + ".lock"):
+            status = load_json(path) or {}
+            entry = status.get(direction) or {}
+            if ok:
+                entry.update(last_ok=now_iso, failures=0)
+            else:
+                entry.update(
+                    last_error=str(error or "unknown error")[:200],
+                    last_error_at=now_iso,
+                    failures=int(entry.get("failures") or 0) + 1,
+                )
+            status[direction] = entry
+            write_json_atomic(path, status)
+    except Exception as e:
+        logging.error(f"Could not record email {direction} status: {e}")
+
 
 def sanitize_filename(name):
     return re.sub(r'[^a-zA-Z0-9_-]', '_', name)
@@ -60,29 +94,6 @@ def enqueue_dispatcher_command(command_data, source_file):
         max_attempts=max_attempts,
     )
 
-@contextmanager
-def file_lock(lock_file_path):
-    if os.path.exists(lock_file_path):
-        logging.warning(f"Lock file {lock_file_path} already exists. Waiting...")
-    
-    retry_count = 0
-    while retry_count < 10:
-        try:
-            fd = os.open(lock_file_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            os.close(fd)
-            break
-        except FileExistsError:
-            time.sleep(0.1)
-            retry_count += 1
-    else:
-        raise TimeoutError(f"Could not acquire lock for {lock_file_path} after 1 second.")
-
-    try:
-        yield
-    finally:
-        if os.path.exists(lock_file_path):
-            os.remove(lock_file_path)
-
 def load_json(path):
     if not os.path.exists(path):
         return None
@@ -98,38 +109,6 @@ def load_json(path):
             return None
     logging.error(f"Error loading JSON from {path}: invalid JSON after retries")
     return None
-
-def acquire_instance_lock(lock_path, max_age_seconds=1800):
-    now = time.time()
-    try:
-        fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        with os.fdopen(fd, "w") as f:
-            f.write(str(os.getpid()))
-        return True
-    except FileExistsError:
-        try:
-            age = now - os.path.getmtime(lock_path)
-        except OSError:
-            age = None
-        if age is not None and age > max_age_seconds:
-            try:
-                os.remove(lock_path)
-            except OSError:
-                return False
-            try:
-                fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-                with os.fdopen(fd, "w") as f:
-                    f.write(str(os.getpid()))
-                return True
-            except OSError:
-                return False
-        return False
-
-def release_instance_lock(lock_path):
-    try:
-        os.remove(lock_path)
-    except OSError:
-        pass
 
 def load_rate_limit_state():
     state = load_json(settings.EMAIL_RATE_LIMIT_FILE) or {}
@@ -168,7 +147,7 @@ def find_and_authorize_broadcast_sender(sender_email, subscribers):
 
 def send_feedback_email(recipient, subject, body):
     try:
-        with smtplib.SMTP(settings.SMTP_SERVER, settings.SMTP_PORT) as smtp:
+        with smtplib.SMTP(settings.SMTP_SERVER, settings.SMTP_PORT, timeout=SMTP_TIMEOUT_SECONDS) as smtp:
             smtp.starttls()
             smtp.login(settings.EMAIL_USER, settings.EMAIL_PASS)
             email_msg = MIMEText(body)
@@ -212,6 +191,10 @@ def parse_tag_subject_tags(subject_raw):
     tags = [tag.strip().upper() for tag in match.group(1).split()]
     return [tag for tag in tags if tag]
 
+def _failures_path():
+    return os.path.join(settings.DATA_DIR, "email_failures.json")
+
+
 def process_incoming_emails():
     subscribers = gb_db.load_subscribers_dict() or {}
     rate_limit_enabled = settings.EMAIL_RATE_LIMIT_MAX > 0 and settings.EMAIL_RATE_LIMIT_WINDOW_SECONDS > 0
@@ -227,9 +210,16 @@ def process_incoming_emails():
     email_blocklist = {email.lower() for email in email_blocklist} # Convert to a set for faster lookups
     
     processed_uids = []
+    # Attempts per unread email that failed to process ({uid: count}); see EMAIL_MAX_ATTEMPTS.
+    failures = load_json(_failures_path()) or {}
+    if not isinstance(failures, dict):
+        failures = {}
+    still_failing = {}
     try:
-        with MailBox(settings.IMAP_SERVER, port=settings.IMAP_PORT).login(settings.EMAIL_USER, settings.EMAIL_PASS, initial_folder="INBOX") as mailbox:
-            for msg in mailbox.fetch(AND(seen=False)):
+        with MailBox(settings.IMAP_SERVER, port=settings.IMAP_PORT, timeout=IMAP_TIMEOUT_SECONDS).login(settings.EMAIL_USER, settings.EMAIL_PASS, initial_folder="INBOX") as mailbox:
+            # Not marked read on fetch: each email is marked read once handled (below), so one that
+            # fails part-way stays unread and is tried again next run instead of being lost.
+            for msg in mailbox.fetch(AND(seen=False), mark_seen=False):
                 try:
                     sender_email = (msg.from_ or "").strip()
                     if not sender_email:
@@ -448,7 +438,22 @@ def process_incoming_emails():
                     
                     processed_uids.append(msg.uid)
                 except Exception as e:
-                    logging.error(f"Failed to process email UID {msg.uid}. Subject: '{msg.subject}'. Error: {e}", exc_info=True)
+                    attempts = int(failures.get(str(msg.uid), 0) or 0) + 1
+                    if attempts >= EMAIL_MAX_ATTEMPTS:
+                        logging.error(f"Giving up on email UID {msg.uid} from {msg.from_} after {attempts} attempts. "
+                                      f"Subject: '{msg.subject}'. Error: {e}", exc_info=True)
+                        processed_uids.append(msg.uid)
+                    else:
+                        still_failing[str(msg.uid)] = attempts
+                        logging.error(f"Failed to process email UID {msg.uid} (attempt {attempts} of {EMAIL_MAX_ATTEMPTS}; "
+                                      f"left unread to retry next run). Subject: '{msg.subject}'. Error: {e}", exc_info=True)
+                finally:
+                    # Mark it read right away: a run cut short later must not handle it twice.
+                    if processed_uids and processed_uids[-1] == msg.uid:
+                        try:
+                            mailbox.flag([msg.uid], "\\Seen", True)
+                        except Exception as flag_err:
+                            logging.error(f"Could not mark email UID {msg.uid} as read: {flag_err}")
             if processed_uids and settings.TRASH_FOLDER_NAME:
                 mailbox.move(processed_uids, settings.TRASH_FOLDER_NAME)
             if rate_limit_enabled and rate_limit_dirty:
@@ -457,22 +462,64 @@ def process_incoming_emails():
                         write_json_atomic(settings.EMAIL_RATE_LIMIT_FILE, rate_limit_state)
                 except Exception as e:
                     logging.error(f"Failed to persist email rate limit state: {e}", exc_info=True)
+        record_email_result("receive", True)
     except Exception as e:
         logging.critical(f"An error occurred during the email processing session: {e}", exc_info=True)
+        record_email_result("receive", False, e)
+        still_failing = {**failures, **still_failing}  # session failed: keep every count
+    if still_failing != failures:
+        try:
+            write_json_atomic(_failures_path(), still_failing)
+        except Exception as e:
+            logging.error(f"Could not save email retry counts: {e}")
+
+def _send_failures_path():
+    return os.path.join(settings.DATA_DIR, "email_send_failures.json")
+
+
+def _refusal_kind(exc):
+    """How a failed send of ONE email affects the queue:
+    'permanent' - this email is refused for good (5xx, bad address, or it cannot be built): retry a
+                  few runs, then quarantine it;
+    'temporary' - this email is refused for now (4xx): leave it queued, go on with the others;
+    None        - the connection or our account failed (server gone, sender refused): stop the run,
+                  everything stays queued."""
+    if isinstance(exc, smtplib.SMTPRecipientsRefused):
+        codes = [c for c, _ in (exc.recipients or {}).values() if isinstance(c, int)]
+        return "temporary" if codes and all(400 <= c < 500 for c in codes) else "permanent"
+    if isinstance(exc, smtplib.SMTPDataError):
+        return "temporary" if 400 <= int(exc.smtp_code or 0) < 500 else "permanent"
+    if isinstance(exc, (smtplib.SMTPSenderRefused, smtplib.SMTPServerDisconnected, smtplib.SMTPConnectError,
+                        smtplib.SMTPAuthenticationError, smtplib.SMTPHeloError, OSError)):
+        return None
+    if isinstance(exc, (email.errors.MessageError, ValueError, UnicodeError, TypeError)):
+        return "permanent"
+    return None
+
 
 def send_pending_outgoing_emails():
     lock_path = settings.OUTGOING_EMAIL_FILE + ".lock"
     sent_ids = []
     invalid_ids = []
     to_delete = []
+    send_error = None
+    attempted = False
+    send_failures = load_json(_send_failures_path()) or {}
+    if not isinstance(send_failures, dict):
+        send_failures = {}
+    failures_before = dict(send_failures)
+    refused = []  # this run's per-email problems, for the admins' email status
 
     try:
         with file_lock(lock_path):
             messages = gb_db.fetch_outgoing_emails()
+            queued = {str(m.get("id")) for m in messages}
+            send_failures = {k: v for k, v in send_failures.items() if k in queued}  # forget sent/cleared rows
             if not messages:
                 return
             subscribers = gb_db.load_subscribers_dict() or {}
-            with smtplib.SMTP(settings.SMTP_SERVER, settings.SMTP_PORT) as smtp:
+            attempted = True
+            with smtplib.SMTP(settings.SMTP_SERVER, settings.SMTP_PORT, timeout=SMTP_TIMEOUT_SECONDS) as smtp:
                 smtp.starttls()
                 smtp.login(settings.EMAIL_USER, settings.EMAIL_PASS)
                 for msg_data in messages:
@@ -518,6 +565,10 @@ def send_pending_outgoing_emails():
                             full_body = f"{original_body}\n\n---\n\n{instructions_body}"
                         else:
                             full_body = original_body
+                    elif msg_data.get("is_system", False):
+                        # Gateway health/admin notifications: plain body, no reply instructions.
+                        from_name = "GuardianBridge System"
+                        full_body = original_body
                     else:
                         try:
                             tz = pytz.timezone(get_localzone_name())
@@ -543,16 +594,59 @@ def send_pending_outgoing_emails():
                         )
                         full_body = f"{header}{original_body}{footer}"
 
-                    email_msg = MIMEText(full_body)
-                    email_msg["Subject"] = subject
-                    email_msg["From"] = f"{from_name} <{settings.EMAIL_USER}>"
-                    email_msg["To"] = recipient
-                    smtp.send_message(email_msg)
-                    sent_ids.append(msg_data.get("id"))
+                    try:
+                        email_msg = MIMEText(full_body)
+                        email_msg["Subject"] = subject
+                        email_msg["From"] = f"{from_name} <{settings.EMAIL_USER}>"
+                        email_msg["To"] = recipient
+                        smtp.send_message(email_msg)
+                    except Exception as e:
+                        kind = _refusal_kind(e)
+                        if kind is None:
+                            raise  # connection/account problem: stop, keep the whole queue
+                        row_key = str(msg_data.get("id"))
+                        refused.append(f"{recipient}: {e}")
+                        if kind == "temporary":
+                            logging.warning(f"Email to {recipient} refused for now ({e}); it stays queued for the next run.")
+                            continue
+                        attempts = int(send_failures.get(row_key, 0) or 0) + 1
+                        if attempts < EMAIL_SEND_MAX_ATTEMPTS or not msg_data.get("id"):
+                            send_failures[row_key] = attempts
+                            logging.error(f"Email to {recipient} refused (attempt {attempts} of {EMAIL_SEND_MAX_ATTEMPTS}): {e}")
+                            continue
+                        logging.error(f"Email to {recipient} refused {attempts} times; moved to the quarantine: {e}")
+                        try:
+                            gb_db.add_outgoing_email_quarantine(msg_data, f"refused {attempts} times: {e}"[:300])
+                            gb_db.prune_outgoing_email_quarantine(settings.OUTGOING_EMAIL_QUARANTINE_MAX)
+                            invalid_ids.append(msg_data["id"])
+                            send_failures.pop(row_key, None)
+                        except Exception as qe:
+                            logging.error("Failed to quarantine refused outgoing email: %s", qe, exc_info=True)
+                        continue
+                    send_failures.pop(str(msg_data.get("id")), None)
                     logging.info(f"Sent email from {sender_name} to {recipient}")
+                    # Off the queue at once: if this run is cut short (power cut, time limit),
+                    # what already went out is never sent twice. Retried below if this fails.
+                    try:
+                        if msg_data.get("id"):
+                            gb_db.delete_outgoing_emails([msg_data["id"]])
+                    except Exception as delete_err:
+                        logging.error(f"Could not remove sent email {msg_data.get('id')} from the queue yet: {delete_err}")
+                        sent_ids.append(msg_data.get("id"))
     except Exception as e:
+        send_error = e
         logging.error(f"Failed to send outgoing emails: {e}", exc_info=True)
     finally:
+        if attempted:
+            if send_error is None and refused:
+                # the queue moved on, but some email was refused: admins should hear about it
+                send_error = RuntimeError(f"{len(refused)} email(s) refused: " + "; ".join(refused)[:300])
+            record_email_result("send", send_error is None, send_error)
+        if send_failures != failures_before:
+            try:
+                write_json_atomic(_send_failures_path(), send_failures)
+            except Exception as e:
+                logging.error(f"Could not save outgoing email retry counts: {e}")
         # Persist progress even on partial SMTP failure to avoid duplicate re-sends.
         to_delete = [msg_id for msg_id in sent_ids if msg_id]
         to_delete.extend([msg_id for msg_id in invalid_ids if msg_id])
@@ -562,19 +656,28 @@ def send_pending_outgoing_emails():
             except Exception as delete_err:
                 logging.error(f"Failed to delete processed outgoing email rows: {delete_err}", exc_info=True)
 
+def run_once():
+    """One cron run. Queued outgoing email (SOS alerts among it) goes first, so a slow inbox
+    or mail server cannot hold it up; then new email is read."""
+    logging.info("Email processor starting...")
+    send_pending_outgoing_emails()
+    process_incoming_emails()
+
+
 if __name__ == "__main__":
     lock_path = os.path.join(settings.DATA_DIR, "email_processor.lock")
-    if not acquire_instance_lock(lock_path, max_age_seconds=1800):
+    if not acquire_instance_lock(lock_path):
         logging.warning("Email processor already running. Exiting.")
         sys.exit(0)
+    limit_run_time(20 * 60, "Email processor")
     try:
-        logging.info("Email processor starting...")
-        process_incoming_emails()
-        send_pending_outgoing_emails()
+        run_once()
         try:
             Path(settings.EMAIL_PROCESSOR_LASTRUN_FILE).touch()
         except Exception as e:
             logging.error(f"Could not create .lastrun file: {e}")
+    except RunTimeLimit:
+        pass  # logged; sent emails are already off the queue, the rest go next run
     finally:
         release_instance_lock(lock_path)
     logging.info("Email processor finished.")

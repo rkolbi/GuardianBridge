@@ -1,9 +1,13 @@
 <?php
-// GuardianBridge - api_get_dashboard.php (v1.4.0)
+// GuardianBridge - api_get_dashboard.php (v1.6.0)
 
 header('Content-Type: application/json');
 require_once __DIR__ . '/../db.php';
-session_start();
+require_once __DIR__ . '/../gb_session.php';
+require_once __DIR__ . '/gateway_maintenance.php';
+require_once __DIR__ . '/health_leds.php';
+require_once __DIR__ . '/weather_alerts.php';
+gb_session_start();
 $gb_perf_start = microtime(true);
 register_shutdown_function(function () use ($gb_perf_start) {
     $elapsed_ms = (microtime(true) - $gb_perf_start) * 1000;
@@ -158,9 +162,9 @@ function get_iso_age_seconds($iso_value, $fallback_path = null) {
 
 function format_age_string($age_seconds) {
     if ($age_seconds === null) return 'Unknown';
-    if ($age_seconds < 60) return $age_seconds . ' seconds ago';
-    if ($age_seconds < 3600) return round($age_seconds / 60) . ' minutes ago';
-    return round($age_seconds / 3600) . ' hours ago';
+    if ($age_seconds < 60) return ($gb_n = (int)$age_seconds) . ($gb_n === 1 ? ' second ago' : ' seconds ago');
+    if ($age_seconds < 3600) return ($gb_n = (int)round($age_seconds / 60)) . ($gb_n === 1 ? ' minute ago' : ' minutes ago');
+    return ($gb_n = (int)round($age_seconds / 3600)) . ($gb_n === 1 ? ' hour ago' : ' hours ago');
 }
 
 function gb_pick_forecast_period($forecast_data) {
@@ -244,9 +248,9 @@ function get_env_value($file_path, $key, $default_value = null) {
 function get_file_age_string($file_path) {
     if (!file_exists($file_path)) return 'Never';
     $age_seconds = time() - filemtime($file_path);
-    if ($age_seconds < 60) return $age_seconds . ' seconds ago';
-    if ($age_seconds < 3600) return round($age_seconds / 60) . ' minutes ago';
-    return round($age_seconds / 3600) . ' hours ago';
+    if ($age_seconds < 60) return ($gb_n = (int)$age_seconds) . ($gb_n === 1 ? ' second ago' : ' seconds ago');
+    if ($age_seconds < 3600) return ($gb_n = (int)round($age_seconds / 60)) . ($gb_n === 1 ? ' minute ago' : ' minutes ago');
+    return ($gb_n = (int)round($age_seconds / 3600)) . ($gb_n === 1 ? ' hour ago' : ' hours ago');
 }
 
 // --- DATA GATHERING ---
@@ -301,6 +305,7 @@ if ($runtime_last_error) {
 }
 $weather_current = get_locked_json_file($weather_current_file, ['temperature_f' => 'N/A', 'humidity' => 'N/A']);
 $weather_alerts = get_locked_json_file($weather_alerts_file, []);
+$gb_wx = gb_active_weather_alerts($data_dir);
 $weather_forecast = get_locked_json_file($weather_forecast_file, []);
 $weather_data_max_age_minutes = intval(get_env_value($env_file, 'WEATHER_DATA_MAX_AGE_MINUTES', 120));
 $weather_age_seconds = get_iso_age_seconds($weather_current['timestamp'] ?? null, $weather_current_file);
@@ -329,17 +334,77 @@ if (!empty($active_sos_list)) {
     $active_sos_node_id = (string)($active_sos_list[0]['node_id'] ?? '');
 }
 
+// --- READINESS (from the dispatcher's health snapshot) ---
+$gb_h = is_array($dispatcher_status['health'] ?? null) ? $dispatcher_status['health'] : [];
+$gb_cov = is_array($gb_h['responder_coverage'] ?? null) ? $gb_h['responder_coverage'] : [];
+$gb_em = is_array($gb_h['email'] ?? null) ? $gb_h['email'] : [];
+$readiness = [
+    'available' => !empty($gb_h) && $dispatcher_active,
+    'stale' => !empty($gb_h) && !$dispatcher_active,  // only old readings: not shown as current
+    'internet' => (string)($gb_h['internet'] ?? 'unknown'),
+    'radio_last_rx_age_seconds' => !empty($gb_h['radio_last_rx']) ? get_iso_age_seconds($gb_h['radio_last_rx'], null) : null,
+    'radio_rx_alert' => !empty($gb_h['radio_rx_alert']),
+    'noaa_state' => (string)(($gb_h['noaa_receiver']['state'] ?? '') ?: 'unknown'),
+    'noaa_no_station' => (($gb_h['noaa_receiver']['state'] ?? '') === 'listening' && ($gb_h['noaa_receiver']['signal'] ?? null) === 'none'),
+    'responder_coverage' => $gb_cov,
+    'responder_stale_hours' => intval($gb_h['responder_stale_hours'] ?? 6),
+    'email_configured' => !empty($gb_em['configured']),
+    'email_failing' => intval($gb_em['send_failures'] ?? 0) > 0 || intval($gb_em['receive_failures'] ?? 0) > 0
+        || intval($gb_em['oldest_waiting_mins'] ?? 0) >= 30,
+    'unsent_messages' => intval($gb_h['unsent_messages'] ?? 0),
+    'sos_ack_timeout_mins' => max(1, intval(get_env_value($env_file, 'SOS_ACK_TIMEOUT_MINS', 5))),
+];
+
+// --- WELFARE CHECK (latest; view-only for operators) ---
+$welfare = null;
+$gb_wf = function_exists('gb_load_welfare_view') ? gb_load_welfare_view() : null;
+if (is_array($gb_wf) && (empty($gb_wf['closed_at']) || (time() - intval($gb_wf['closed_at'])) < 12 * 3600)) {
+    $gb_wf_ids = array_map(function ($r) { return (string)$r['node_id']; }, $gb_wf['responses']);
+    $gb_wf_subs = $gb_wf_ids ? gb_load_subscribers_by_ids($gb_wf_ids) : [];
+    $gb_wf_status = gb_load_node_statuses();
+    $counts = ['ok' => 0, 'help' => 0, 'pending' => 0];
+    $people = [];
+    foreach ($gb_wf['responses'] as $r) {
+        $st = (string)$r['status'];
+        $counts[$st] = ($counts[$st] ?? 0) + 1;
+        if ($st === 'ok') { continue; }  // operators need the ones still at risk
+        $nid = (string)$r['node_id'];
+        $ns = $gb_wf_status[$nid] ?? [];
+        $sub = $gb_wf_subs[$nid] ?? [];
+        $people[] = [
+            'node_id' => $nid,
+            'name' => trim((string)($sub['full_name'] ?? '')) ?: trim((string)($sub['name'] ?? '')) ?: $nid,
+            'status' => $st,
+            'phone' => (string)($sub['phone_1'] ?? ''),
+            'last_heard' => isset($ns['lastHeard']) && is_numeric($ns['lastHeard']) ? intval($ns['lastHeard']) : null,
+            'latitude' => $ns['latitude'] ?? null,
+            'longitude' => $ns['longitude'] ?? null,
+        ];
+    }
+    usort($people, function ($a, $b) { return strcmp($a['status'], $b['status']); });  // help before pending
+    $welfare = [
+        'id' => intval($gb_wf['id']),
+        'open' => empty($gb_wf['closed_at']),
+        'started_at' => intval($gb_wf['started_at']),
+        'counts' => $counts,
+        'people' => $people,
+    ];
+}
+
 // --- BUILD THE RESPONSE ARRAY ---
 $response = [
     'system_health' => [
         'dispatcher_active' => $dispatcher_active,
-        'radio_connected' => !empty($dispatcher_status['radio_connected']),
+        // not known while the dispatcher is not running: its last reading may be hours old
+        'radio_connected' => $dispatcher_active ? !empty($dispatcher_status['radio_connected']) : null,
         'dispatcher_restart_count' => intval($metrics['service_restart_count'] ?? 0),
         'dispatcher_result' => trim((string)($metrics['service_result'] ?? 'unknown')),
         'dispatcher_exec_status' => trim((string)($metrics['service_exec_status'] ?? 'n/a')),
         'dispatcher_exec_code' => trim((string)($metrics['service_exec_code'] ?? 'n/a')),
         'dispatcher_sub_state' => trim((string)($metrics['service_sub_state'] ?? 'unknown')),
         'dispatcher_last_update_age_seconds' => $last_update_age_seconds,
+        // planned downtime (radio firmware update, restart from MAP), so the panels can say why
+        'gateway_maintenance' => gb_gateway_maintenance($data_dir),
         'dispatcher_last_exception' => $latest_exception,
         'dispatcher_last_exception_source' => $latest_exception_source,
         'dispatcher_last_exception_time' => $latest_exception_timestamp,
@@ -352,7 +417,11 @@ $response = [
     'weather_info' => [
         'temperature_f' => (string)($weather_current['temperature_f'] ?? 'N/A'),
         'humidity' => (string)($weather_current['humidity'] ?? 'N/A'),
-        'active_alert' => !empty($weather_alerts) && isset($weather_alerts[0]['headline']) ? (string)$weather_alerts[0]['headline'] : 'No active alerts.',
+        // Expired alerts left in the file are not shown (same rule as the dispatcher).
+        'active_alert' => $gb_wx['alerts']
+            ? $gb_wx['alerts'][0]['headline'] . (count($gb_wx['alerts']) > 1 ? ' (+' . (count($gb_wx['alerts']) - 1) . ' more)' : '')
+            : 'No active alerts.',
+        'active_alerts' => array_column($gb_wx['alerts'], 'headline'),
         'forecast_summary' => $weather_forecast_summary,
         'forecast_period' => $weather_forecast_period_name,
         'last_update' => $weather_age_label,
@@ -363,6 +432,12 @@ $response = [
     'active_sos_list' => $active_sos_list,
     'active_sos_node_id' => $active_sos_node_id,
     'metrics' => $metrics,
+    'metrics_stale' => !$dispatcher_active,
+    'readiness' => $readiness,
+    'welfare' => $welfare,
+    // the health lights under MAP's title, decided by the same function as the first paint
+    'weather_alerts_active' => $gb_wx,
+    'leds' => gb_health_leds($data_dir, $dispatcher_status, gb_gateway_maintenance($data_dir)),
 ];
 
 // --- OUTPUT JSON ---
