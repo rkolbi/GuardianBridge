@@ -102,6 +102,57 @@ class OperationsTests(tr.DispatcherReviewTests):
         self.assertFalse(entry.get("drill"))
         self.assertFalse(any(t.startswith("[TEST]") for t, _ in self.sent))
 
+    def test_real_sos_replaces_drill_and_stale_clear_fails(self):
+        self._set_subscribers({"!adm": {"tags": ["ADMIN"]}, "!s": {"tags": ["SOS"]}})
+        self.sos.handle_sos_alert("!adm", "SOS", "test")
+        old = self.gb_db.load_active_sos_logs()[0]["id"]
+        self.sos.handle_sos_ack("!s", "!adm")
+        self.sent.clear()
+        self.sos.handle_sos_alert("!adm", "SOS", "real emergency")
+        live, = self.gb_db.load_active_sos_logs()
+        self.assertNotEqual(live["id"], old)
+        self.assertFalse(live.get("drill"))
+        self.assertEqual(live["acknowledged_by"], [])
+        self.assertTrue(any("real emergency" in t for t, _ in self.sent))
+        self.assertFalse(any("[TEST]" in t for t, _ in self.sent))
+        self.assertFalse(self.gb_db.mesh_message_current(f"sos:{old}", "!s"))
+        self.assertFalse(self.sos.handle_sos_clear("!adm", True, incident_id=old))
+        job = {"command": "admin_clear_sos", "node_id": "!adm"}
+        for data in (job, dict(job, incident_id=old)):
+            with self.assertRaises(self.commands.CommandPayloadError):
+                self.commands._execute_command_payload(data, "test")
+        self.assertEqual(self.gb_db.count_active_sos_logs(), 1)
+        self.commands._execute_command_payload(dict(job, incident_id=live["id"]), "test")
+        self.assertEqual(self.gb_db.count_active_sos_logs(), 0)
+
+    def test_numbered_replies_never_follow_list_order(self):
+        self._set_subscribers({"!a": {}, "!b": {}, "!s": {"tags": ["SOS"]}})
+        for node in ("!a", "!b"):
+            self.sos.handle_sos_alert(node, "SOS", "help")
+        first, second = self.gb_db.load_active_sos_logs()
+        self.sos.handle_sos_action_initial("!s", "ACK")
+        self.sos.handle_sos_clear("!a")
+        self.core.user_interaction_state.clear()
+        for command in ("ACK", "RESPONDING"):
+            text = f"{command} {first['id']}"
+            handler, args = self.commands.get_command_handler(text)
+            handler("!s", *args)
+        remaining, = self.gb_db.load_active_sos_logs()
+        self.assertFalse(remaining["acknowledged_by"] or remaining["responding_list"])
+        self.sos.handle_sos_action_initial("!s", f"ACK #{second['id']}")
+        self.assertEqual(self.gb_db.load_active_sos_logs()[0]["acknowledged_by"], ["!s"])
+
+    def test_closed_check_rejects_answers_and_reminders(self):
+        cid = self.gb_db.create_welfare_check("!s", "OK?", ["!a", "!b"])
+        self.gb_db.set_welfare_response(cid, "!b", "ok")
+        self.gb_db.close_welfare_check(cid, "!s")
+        before = self.gb_db.list_welfare_responses(cid)
+        for state in ("ok", "help"):
+            self.assertFalse(self.gb_db.set_welfare_response(cid, "!a", state))
+        self.assertFalse(self.gb_db.set_welfare_response(cid, "!b", "help"))
+        self.gb_db.mark_welfare_reminded(cid, ["!a"])
+        self.assertEqual(before, self.gb_db.list_welfare_responses(cid))
+
     # --- reachability -----------------------------------------------------------
     def test_unreachable_responders_escalate_immediately(self):
         self.settings.SOS_RESPONDER_STALE_HOURS = 6
@@ -153,6 +204,124 @@ class OperationsTests(tr.DispatcherReviewTests):
         self.assertTrue(any("No SOS responder or admin heard" in t for t, _ in self.admin_notices))
 
     # --- welfare -------------------------------------------------------------------
+    def test_cleared_sos_cancels_retries_and_restored_jobs(self):
+        self._set_subscribers({"!a": {"name": "Ann"}, "!s": {"tags": ["SOS"]}})
+        self.sos.handle_sos_alert("!a", "SOS", "first incident")
+        alerts = [(t, kw) for t, kw in self.sent if kw["destinationId"] == "!s"]
+        self.assertTrue(alerts)
+        for text, kw in alerts:
+            self.msg.send_meshtastic_message(text, **kw)
+        # One packet failed, the others are still journaled when the gateway stops.
+        self._patch(self.msg, "_pace_after_send", mock.Mock())
+        self.msg._send_one(self.core.send_priority_queue.get_nowait(), 0)
+        self.assertEqual(self.gb_db.count_failed_dm_queue(), 1)
+        self._drain(self.core.send_priority_queue)
+        self.sent.clear()
+        self.sos.handle_sos_clear("!a")
+        standdown = next((t, kw) for t, kw in self.sent if t.startswith("STAND DOWN"))
+        self.msg.send_meshtastic_message(standdown[0], **standdown[1])
+        self._drain(self.core.send_priority_queue)
+        self.assertGreater(self.msg.restore_journaled_messages(), 1)
+        self.msg.retry_queued_messages_for_node("!s")
+        self.assertEqual(self.gb_db.count_failed_dm_queue(), 0)
+        radio = mock.Mock(spec=["sendText"])
+        self.core.iface = radio
+        for job in self._drain(self.core.send_priority_queue):
+            self.msg._send_one(job, 0)
+        radio.sendText.assert_called_once_with(text=standdown[0], destinationId="!s", wantAck=True)
+        self.assertEqual(self.gb_db.count_outgoing_mesh(), 0)
+        self.sos.handle_sos_alert("!a", "SOS", "new incident")
+        self.assertFalse(self.gb_db.mesh_message_current(standdown[1]["_scope"], "!s"))
+        self.assertFalse(self.gb_db.mesh_message_current(alerts[0][1]["_scope"], "!s"))
+
+    def test_closed_welfare_prompts_and_reminders_do_not_reach_radio(self):
+        self._set_subscribers({"!a": {"name": "Ann"}})
+        self._patch(self.welfare, "send_meshtastic_message", self.msg.send_meshtastic_message)
+        self._patch(self.msg, "_pace_after_send", mock.Mock())
+        cid, _ = self.welfare.start_welfare_check("!admin")
+        with self.gb_db._conn() as conn:
+            conn.execute("UPDATE welfare_checks SET started_at = ? WHERE id = ?", (int(time.time()) - 1900, cid))
+        self.welfare.run_welfare_tasks()
+        self.assertEqual(self.core.send_queue.qsize(), 2)
+        self.msg._send_one(self.core.send_queue.get_nowait(), 0)
+        self.welfare.end_welfare_check("!admin")
+        self.welfare.start_welfare_check("!admin")
+        self.msg.retry_queued_messages_for_node("!a")
+        self.assertEqual(self.gb_db.count_failed_dm_queue(), 0)
+        radio = mock.Mock(spec=["sendText"])
+        self.core.iface = radio
+        for job in self._drain(self.core.send_queue):
+            self.msg._send_one(job, 0)
+        self.assertEqual(radio.sendText.call_count, 1)
+        self.assertNotIn("Reminder", radio.sendText.call_args.kwargs["text"])
+
+    def test_clear_resolves_help_without_claiming_ok(self):
+        self._set_subscribers({"!a": {"name": "Ann"}, "!b": {"name": "Bob"}})
+        cid, _ = self.welfare.start_welfare_check("!admin")
+        self.welfare.intercept_help("!a", "HELP")
+        original = self.gb_db.get_welfare_response(cid, "!a")
+        self.sos.handle_sos_clear("!a", admin_clear=True)
+        response = self.gb_db.get_welfare_response(cid, "!a")
+        self.assertEqual(response["status"], "resolved")
+        self.assertTrue(response["resolved_at"])
+        self.assertEqual(response["resolved_by"], "admin")
+        self.assertEqual(response["responded_at"], original["responded_at"])
+        self.assertIn("0 OK, 0 HELP, 1 resolved (Ann)", self.welfare.summarize(cid))
+        self.assertIn("HELP RESOLVED", self.welfare._email_report(cid, ""))
+        self.welfare.intercept_help("!a", "HELP")
+        self.assertEqual(self.gb_db.get_welfare_response(cid, "!a")["status"], "help")
+        self.welfare.end_welfare_check("!admin")
+        self.sos.handle_sos_clear("!a")
+        self.assertEqual(self.gb_db.get_welfare_response(cid, "!a")["status"], "help")
+
+    def test_sos_menu_expires_when_incident_list_changes(self):
+        self._set_subscribers({"!a": {"name": "Ann"}, "!b": {"name": "Bob"}, "!s": {"tags": ["SOS"]}})
+        for node in ("!a", "!b"):
+            self.sos.handle_sos_alert(node, "SOS", "help")
+        self.sos.handle_sos_action_initial("!s", "ACK")
+        menu = self.sent[-1][1]["_scope"]
+        self.assertTrue(self.gb_db.mesh_message_current(menu, "!s"))
+        self.sos.handle_sos_clear("!a")
+        self.assertFalse(self.gb_db.mesh_message_current(menu, "!s"))
+
+    def test_failed_delivery_event_survives_temporary_database_error(self):
+        self.core.delivery_events.put(("failed", "!a", "urgent", {"priority": True}, "timeout"))
+        with mock.patch.object(self.gb_db, "add_failed_dm", side_effect=OSError("temporary")):
+            self.msg.process_delivery_events()
+        self.assertEqual(self.core.delivery_events.qsize(), 1)
+        self.msg.process_delivery_events()
+        self.assertTrue(self.core.delivery_events.empty())
+        self.assertEqual(self.gb_db.count_failed_dm_queue(), 1)
+
+    def test_late_ack_and_failure_cannot_change_new_incident_retry(self):
+        self._set_subscribers({"!a": {"name": "Ann"}, "!s": {"tags": ["SOS"]}})
+        self.sos.handle_sos_alert("!a", "SOS", "same text")
+        first = self.sent[0][1]["_scope"]
+        self.sos.handle_sos_clear("!a")
+        self.sent.clear()
+        self.sos.handle_sos_alert("!a", "SOS", "same text")
+        second = self.sent[0][1]["_scope"]
+        self.assertNotEqual(first, second)
+        self.msg._queue_failed_dm("!s", "same text", {"scope": second})
+        for result in ("delivered", "failed"):
+            self.core.delivery_events.put((result, "!s", "same text", {"scope": first}, "late"))
+        self.msg.process_delivery_events()
+        self.assertEqual([m["scope"] for m in self.gb_db.fetch_failed_dm_queue()], [second])
+
+    def test_retry_handoff_survives_insert_and_delete_errors(self):
+        self._patch(self.msg, "_pace_after_send", mock.Mock())
+        self.msg.send_meshtastic_message("urgent", destinationId="!a", wantAck=True)
+        for operation in ("add_failed_dm", "delete_outgoing_mesh"):
+            with mock.patch.object(self.gb_db, operation, side_effect=OSError("transient")):
+                self.core.send_queue.put(None)
+                self.msg.sender_thread_worker()
+            self.assertEqual(self.gb_db.count_failed_dm_queue(), 0)
+            self.assertEqual(self.gb_db.count_outgoing_mesh(), 1)
+            self.assertEqual(self.msg.restore_journaled_messages(), 1)
+        self.msg._send_one(self.core.send_queue.get_nowait(), 0)
+        self.assertEqual(self.gb_db.count_failed_dm_queue(), 1)
+        self.assertEqual(self.gb_db.count_outgoing_mesh(), 0)
+
     def test_welfare_check_flow(self):
         self._set_subscribers({
             "!adm": {"name": "Ada", "tags": ["ADMIN"]},

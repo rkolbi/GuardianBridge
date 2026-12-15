@@ -168,6 +168,7 @@ def update_alerts_file():
             {
                 "id": props.get("id") or a.get("id"),
                 "event": props.get("event"),
+                "locations": (props["geocode"].get("SAME") if isinstance(props.get("geocode"), dict) else None),
                 "headline": props.get("headline"),
                 "severity": props.get("severity"),
                 "expires": props.get("expires"),

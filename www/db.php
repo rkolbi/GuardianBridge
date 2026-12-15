@@ -1098,7 +1098,7 @@ function gb_load_welfare_view() {
         if (!$check) {
             return null;
         }
-        $stmt = $pdo->prepare('SELECT node_id, status, sent_at, responded_at, reminded_at FROM welfare_responses WHERE check_id = ?');
+        $stmt = $pdo->prepare('SELECT * FROM welfare_responses WHERE check_id = ?');
         $stmt->execute([intval($check['id'])]);
         $check['responses'] = $stmt->fetchAll(PDO::FETCH_ASSOC);
         return $check;
@@ -1253,7 +1253,7 @@ function gb_load_welfare_check($id) {
         if (!$check) {
             return null;
         }
-        $stmt = $pdo->prepare('SELECT node_id, status, sent_at, responded_at, reminded_at FROM welfare_responses WHERE check_id = ?');
+        $stmt = $pdo->prepare('SELECT * FROM welfare_responses WHERE check_id = ?');
         $stmt->execute([intval($check['id'])]);
         $check['responses'] = $stmt->fetchAll(PDO::FETCH_ASSOC);
         return $check;
@@ -1294,4 +1294,38 @@ function gb_atomic_write($path, $content, &$error_detail = '') {
         return false;
     }
     return true;
+}
+
+/** Shared readiness details for both panels. Never interpret stale readings as current. */
+function gb_readiness_details(array $status, $live, $data_dir) {
+    if (!$live) {
+        return ['issues' => ['Dispatcher heartbeat missing or stale'], 'lines' => []];
+    }
+    $health = $status['health'] ?? [];
+    $backup = $health['last_backup'] ?? [];
+    $metrics = $status['metrics'] ?? [];
+    $dm = $metrics['dm_delivery'] ?? [];
+    $issues = [];
+    if (empty($status['radio_connected'])) { $issues[] = 'Mesh radio disconnected'; }
+    if (!empty($health['radio_rx_alert'])) { $issues[] = 'No recent radio reception'; }
+    if (($health['internet'] ?? '') === 'down') { $issues[] = 'Internet offline'; }
+    $email = $health['email'] ?? [];
+    if (!empty($email['send_failures']) || !empty($email['receive_failures'])) { $issues[] = 'Email errors'; }
+    if (($backup['drive'] ?? '') === 'unavailable') { $issues[] = 'Backup drive unavailable'; }
+    if (($backup['restore_ok'] ?? null) === false) { $issues[] = 'Latest restore test failed'; }
+    $stamp = function ($value) {
+        $ts = $value ? strtotime((string)$value) : false;
+        return $ts ? date('Y-m-d H:i T', $ts) : 'unknown';
+    };
+    $deployed = @filemtime($data_dir . '/deployment.ok');
+    return ['issues' => $issues, 'lines' => [
+        'GuardianBridge ' . ($health['version'] ?? 'unknown') . ' · deployed ' . ($deployed ? date('Y-m-d H:i T', $deployed) : 'unknown'),
+        sprintf('Mesh queue · %d waiting · %d awaiting ACK · %d pending retry',
+            intval($health['unsent_messages'] ?? 0), intval($metrics['awaiting_ack'] ?? 0), intval($metrics['failed_dm_queue'] ?? 0)),
+        sprintf('DMs since start · %d confirmed · %d failed attempts · %d timed out · %d expired · %d gave up',
+            intval($dm['delivered'] ?? 0), intval($dm['failed'] ?? 0), intval($dm['timed_out'] ?? 0),
+            intval($dm['expired'] ?? 0), intval($dm['gave_up'] ?? 0)),
+        'USB backup drive ' . ($backup['drive'] ?? 'unknown') . ' · last verified copy ' . $stamp($backup['external'] ?? null),
+        'Last successful restore test · ' . $stamp($backup['restore_success'] ?? null),
+    ]];
 }

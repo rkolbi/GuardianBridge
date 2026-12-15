@@ -1,10 +1,18 @@
-﻿## GuardianBridge v1.6 "Vigil"
+## GuardianBridge v1.6 "Vigil"
 
-Watch-keeping release (December 2026): listen to the NOAA station from MAP or MOP, and the
-gateway notices when its weather radio hears nothing. Upgrading from 1.5: `sudo apt install
-ffmpeg`, copy the files, then restart the dispatcher and the NOAA receiver
-(`sudo systemctl restart guardianbridge.service guardianbridge-noaa.service`). No database
-changes. GuardianBridge is free software under the GNU GPL v3 or later: see `LICENSE`.
+### December 15, 2026 · Reliability and operations
+
+The configured version remains **v1.6.0**. This update adds nullable SQLite columns `outgoing_mesh.ack_deadline`, `welfare_responses.resolved_at` and `welfare_responses.resolved_by`, plus an index on the deadline. Initialization upgrades existing databases automatically. Follow the [upgrade checklist](Docs/Guide%20to%20Deploying%20GuardianBridge.md) and refresh both panels after rollout.
+
+- A real SOS during a drill creates a separate incident. Numbered responder commands use incident IDs. Panel clearance requests include the original incident ID and actor. Old selections cannot follow a reordered list.
+- Pending mesh confirmations survive restart. Retry transfers are transactional. An implicit relay receipt leaves confirmation pending. Closed alerts and obsolete welfare questions are filtered before transmission.
+- Closed welfare checks reject late responses and reminders. An open check distinguishes a resolved HELP request from a personal OK.
+- MAP and MOP show queue counts, delivery outcomes, reasons for degraded operation, deployment information and backup evidence. Weather alerts include source, issue time and expiration.
+- Release manifests now include a SHA-256 digest for every archived file. The [quick reference](Docs/QUICK_REFERENCE.md) covers incident selection and welfare replies.
+
+### Original 1.6 release
+
+Live NOAA listening requires `ffmpeg`. When upgrading the receiver from 1.5, install it and apply the service steps in the deployment guide. GuardianBridge is distributed under the GNU GPL v3 or later. See [LICENSE](LICENSE).
 
 ### NOAA Weather Radio: listen live, and know it hears a station
 - MAP/MOP: "Weather radio" button plays the NOAA Weather Radio station the receiver is tuned to
@@ -94,6 +102,19 @@ changes. GuardianBridge is free software under the GNU GPL v3 or later: see `LIC
   grouped as emergency, welfare check, joining, weather, groups, email and community stock
   (each stock action now has its own row). It also says which commands answer only on error,
   the rate limits (never for SOS replies), and that `unsubscribe` deletes the member's details.
+  The User & Admin Guides now sit in section 4, right after community stock, with a note to
+  print or save them for members and the go-bag; the Join Kit and paper roster pictures are
+  gone from README (still in the operator runbook). Later sections are renumbered 7 to 12.
+- Meshtastic Python library 2.7.3 -> 2.7.11 (matches radio firmware 2.7.x; if connecting to the
+  radio fails, the library now closes the serial port instead of leaving it open). Only this
+  package changes: `.venv/bin/pip install -r requirements-lock.txt`, then restart the dispatcher.
+  Airtime pacing now knows the presets the new library names: LONG_TURBO (SF11, 500 kHz, 4/8);
+  LITE_FAST/SLOW and NARROW_FAST/SLOW are timed as LONG_FAST, as the firmware runs them for now.
+- SOS: the request for the sender's fresh position no longer waits for the answer. It used to
+  hold up the SOS alert (and every other command) until the position came back, for up to 20 s,
+  and with meshtastic 2.7.11 up to 300 s. The answer is still relayed to responders when it
+  arrives. The library's wait for the radio is set back to 20 s (2.7.11 made it 300 s), so a
+  stuck radio is still noticed quickly at start-up and during firmware checks.
 
 
 ## GuardianBridge v1.5

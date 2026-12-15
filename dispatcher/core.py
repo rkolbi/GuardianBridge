@@ -12,6 +12,11 @@ import meshtastic
 import pytz
 from meshtastic.protobuf import config_pb2
 from meshtastic.serial_interface import SerialInterface
+
+# How long the meshtastic library waits for the radio's answers (config at connect, ACKs).
+# meshtastic 2.7.11 raised its default from 20 s to 300 s; keep 20 s so a stuck radio
+# fails fast and the service restarts, as before.
+RADIO_WAIT_SECONDS = 20
 from pubsub import pub
 from tzlocal import get_localzone_name
 
@@ -131,6 +136,8 @@ def restore_alert_suppressed():
                 "nodes": {str(n) for n in entry["nodes"]},
             }
 sos_log_lock = threading.RLock()
+# Serialize incident closure with the final validity check and radio submission.
+mesh_scope_lock = threading.RLock()
 # Node IDs with an active SOS (memory cache so position packets can be checked without DB access).
 active_sos_nodes = set()
 active_sos_nodes_lock = threading.Lock()
@@ -705,6 +712,7 @@ def update_dispatcher_status(now=None):
             "send_queue_wait_ms": send_wait_stats,
             "send_exec_ms": send_exec_stats,
             "dm_delivery": get_delivery_stats(),
+            "awaiting_ack": gb_db.mesh_ack_count(),
         },
     }
     try:
@@ -716,9 +724,9 @@ def update_dispatcher_status(now=None):
     save_json(settings.DISPATCHER_STATUS_FILE, status_data)
 
 
-def record_delivery_result(result):
+def record_delivery_result(result, count=1):
     with delivery_stats_lock:
-        delivery_stats[result] = delivery_stats.get(result, 0) + 1
+        delivery_stats[result] = delivery_stats.get(result, 0) + count
 
 
 def get_delivery_stats():
@@ -1089,7 +1097,7 @@ def main():
         port = getattr(settings, "MESHTASTIC_PORT", None)
         wait_for_firmware_update()
         logging.info(f"Connecting to Meshtastic radio on {port or 'auto-detected port'}...")
-        iface = SerialInterface(devPath=port) if port else SerialInterface()
+        iface = SerialInterface(devPath=port, timeout=RADIO_WAIT_SECONDS)
         logging.info("Waiting for Meshtastic interface to initialize...")
         time.sleep(2)
         node_num_int = iface.myInfo.my_node_num

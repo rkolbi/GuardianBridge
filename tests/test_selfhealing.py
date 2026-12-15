@@ -194,7 +194,7 @@ class SelfHealingTests(tr.DispatcherReviewTests):
                 return "GB"
 
         self.core.iface = Iface()
-        self.core.gateway_node_id = "!849b9610"
+        self.core.gateway_node_id = "!f00d0001"
         self.settings.JOIN_KIT_FILE = os.path.join(self.settings.DATA_DIR, "join_kit.json")
         self.settings.JOIN_QR_FILE = os.path.join(self.settings.DATA_DIR, "join_qr.svg")
         path = self.core.export_join_kit()
@@ -202,7 +202,7 @@ class SelfHealingTests(tr.DispatcherReviewTests):
         self.assertEqual(urls, [False])
         kit = json.load(open(path))
         self.assertEqual(kit["channel_url"], "https://meshtastic.org/e/#primaryonly")
-        self.assertEqual(kit["gateway_node_id"], "!849b9610")
+        self.assertEqual(kit["gateway_node_id"], "!f00d0001")
         self.assertEqual(os.stat(path).st_mode & 0o777, 0o640)
         if importlib.util.find_spec("pyqrcode"):
             svg = open(self.settings.JOIN_QR_FILE).read()

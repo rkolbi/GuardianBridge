@@ -4,7 +4,7 @@
  *
  * Same rules as the dispatcher (dispatcher/weather.py load_active_alerts / _prefer_nws), so the
  * panel shows exactly the alerts members are being sent: an alert is over at its "expires"
- * time (or "ends" if it has no "expires"); a radio alert that NWS also reports (same event)
+ * time (or "ends" if it has no "expires"); a radio alert that NWS also reports (same event, areas and issue minute)
  * is shown once, with the NWS wording.
  */
 
@@ -68,6 +68,27 @@ function gb_wx_time($value) {
     return $ts === false ? null : $ts;
 }
 
+function gb_wx_match_key($alert) {
+    $codes = $alert['locations'] ?? null;
+    $issued = $alert['issued'] ?? $alert['sent'] ?? null;
+    $event = strtolower(trim((string)($alert['event'] ?? '')));
+    if ($event === '' || !is_array($codes) || !$codes || !is_string($issued)
+        || !preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/D', $issued)) {
+        return null;
+    }
+    foreach ($codes as $code) {
+        if (!is_string($code) || !preg_match('/^[0-9]{6}$/D', $code)) {
+            return null;
+        }
+    }
+    $time = gb_wx_time($issued);
+    if ($time === null) {
+        return null;
+    }
+    sort($codes, SORT_STRING);
+    return $event . '|' . intdiv($time, 60) . '|' . implode(',', array_unique($codes));
+}
+
 /**
  * Returns ['alerts' => [...], 'nws_age_min' => int|null]. Each alert: headline, event,
  * severity, source, until (display text or ''), level (bad|warn|info).
@@ -107,7 +128,11 @@ function gb_active_weather_alerts($data_dir, $now = null) {
             }
             $severity = trim((string)($a['severity'] ?? ''));
             $sev = strtolower($severity);
+            $issued = gb_wx_time($a['issued'] ?? $a['sent'] ?? null);
+            $times = 'issued ' . ($issued === null ? 'unknown' : gb_wx_format($issued, 'D g:i A T'))
+                . ' · expires ' . ($expiry === null ? 'unknown' : gb_wx_format($expiry, 'D g:i A T'));
             $alerts[] = [
+                'times' => $times,
                 'key' => gb_wx_alert_key($src['source'], $a),
                 'headline' => $headline,
                 'event' => trim((string)($a['event'] ?? '')),
@@ -115,26 +140,27 @@ function gb_active_weather_alerts($data_dir, $now = null) {
                 'source' => (string)($a['source'] ?? $src['source']),
                 'until' => $until,
                 'level' => ($sev === 'extreme' || $sev === 'severe') ? 'bad' : ($sev === 'moderate' ? 'warn' : 'info'),
+                '_match' => gb_wx_match_key($a),
                 '_rank' => ['extreme' => 0, 'severe' => 1, 'moderate' => 2, 'minor' => 3][$sev] ?? 4,
                 '_until' => $until_ts ?? PHP_INT_MAX,
             ];
         }
     }
-    // A radio alert that NWS also reports is the same event: keep the NWS one.
+    // Only suppress radio reports with matching geography and issuance.
     $nws_events = [];
     foreach ($alerts as $a) {
-        if ($a['source'] === 'NWS' && $a['event'] !== '') {
-            $nws_events[strtolower($a['event'])] = true;
+        if ($a['source'] === 'NWS' && $a['_match'] !== null) {
+            $nws_events[$a['_match']] = true;
         }
     }
     $alerts = array_values(array_filter($alerts, function ($a) use ($nws_events) {
-        return $a['source'] === 'NWS' || $a['event'] === '' || !isset($nws_events[strtolower($a['event'])]);
+        return $a['source'] === 'NWS' || $a['_match'] === null || !isset($nws_events[$a['_match']]);
     }));
     usort($alerts, function ($x, $y) {
         return [$x['_rank'], $x['_until'], $x['headline']] <=> [$y['_rank'], $y['_until'], $y['headline']];
     });
     foreach ($alerts as &$a) {
-        unset($a['_rank'], $a['_until']);
+        unset($a['_rank'], $a['_until'], $a['_match']);
     }
     unset($a);
     $nws_file = $data_dir . '/nws_alerts.json';
@@ -234,7 +260,8 @@ function gb_active_weather_alerts_html($wx) {
         $out .= '<li class="gb-wx gb-wx-' . $h($a['level']) . '" data-wx-alert="' . $h($a['key'] ?? '') . '" role="button" tabindex="0" title="Show the full alert">'
             . '<span class="gb-wx-event">' . $h($a['event'] !== '' ? $a['event'] : 'Alert') . '</span>'
             . ($a['until'] !== '' ? '<span class="gb-wx-until">' . $h($a['until']) . '</span>' : '')
-            . ($a['source'] !== 'NWS' ? '<span class="gb-wx-src">' . $h($a['source']) . '</span>' : '')
+            . '<span class="gb-wx-src">' . $h($a['source']) . '</span>'
+            . '<span class="gb-wx-until">' . $h($a['times'] ?? '') . '</span>'
             . '<span class="gb-wx-headline">' . $h($a['headline']) . '</span>'
             . '</li>';
     }

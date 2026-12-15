@@ -90,7 +90,7 @@ class FirmwareTestBase(unittest.TestCase):
         return head.split(b"VERSION=", 1)[1].split(b";", 1)[0].decode()
 
     def settings_probe(self, port):
-        return {"owner": "Server 9610", "config": {"lora": {"region": "US"}}, "channels": [],
+        return {"owner": "Server 0001", "config": {"lora": {"region": "US"}}, "channels": [],
                 "firmware_version": self.probe(port)}
 
     def updater(self, **kw):

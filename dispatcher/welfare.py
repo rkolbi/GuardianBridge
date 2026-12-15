@@ -36,8 +36,9 @@ def _recipients(exclude=()):
         )
 
 
-def _send(text, node_id, priority=False):
-    send_meshtastic_message(f"{PREFIX_WELFARE} {text}", destinationId=node_id, wantAck=True, priority=priority)
+def _send(text, node_id, check_id):
+    send_meshtastic_message(f"{PREFIX_WELFARE} {text}", destinationId=node_id, wantAck=True, priority=False,
+                             _scope=f"welfare:{check_id}")
 
 
 def _reply(text, node_id):
@@ -54,7 +55,7 @@ def start_welfare_check(started_by, message=None):
     logging.warning(f"Welfare check {check_id} started by {started_by} for {len(recipients)} subscriber(s).")
     for node_id in recipients:
         # Normal (not priority) queue: an SOS always goes out before welfare messages.
-        _send(question, node_id)
+        _send(question, node_id, check_id)
     return check_id, len(recipients)
 
 
@@ -74,11 +75,16 @@ def handle_welfare_ok(node_id):
     if response["status"] == HELP_STATUS:
         _reply("You are marked as needing help. Send CLEAR if you are now safe.", node_id)
         return True
+    if response["status"] == "resolved":
+        _reply("Your previous request for help was cleared.", node_id)
+        return True
     if gb_db.set_welfare_response(check["id"], node_id, OK_STATUS):
         logging.info(f"Welfare check {check['id']}: {node_id} is OK.")
         _reply("Thank you. You are marked safe.", node_id)
-    else:
+    elif response["status"] == OK_STATUS:
         _reply("You are already marked safe.", node_id)
+    else:
+        _reply("Response not recorded. Check current welfare status.", node_id)
     return True
 
 
@@ -120,6 +126,8 @@ def summarize(check_id, max_names=4):
         parts.append(f"{len(groups[HELP_STATUS])} HELP ({names(groups[HELP_STATUS])})")
     else:
         parts.append("0 HELP")
+    if groups.get("resolved"):
+        parts.append(f"{len(groups['resolved'])} resolved ({names(groups['resolved'])})")
     if groups[PENDING_STATUS]:
         parts.append(f"{len(groups[PENDING_STATUS])} no answer ({names(groups[PENDING_STATUS])})")
     else:
@@ -132,7 +140,9 @@ def end_welfare_check(closed_by, reason=None):
     check = gb_db.get_open_welfare_check()
     if not check:
         return None
-    gb_db.close_welfare_check(check["id"], closed_by)
+    with core.mesh_scope_lock:
+        if not gb_db.close_welfare_check(check["id"], closed_by):
+            return None
     summary = summarize(check["id"])
     if reason:
         summary += f" ({reason})"
@@ -156,7 +166,9 @@ def end_welfare_check(closed_by, reason=None):
 def _email_report(check_id, summary):
     lines = [summary, ""]
     for r in gb_db.list_welfare_responses(check_id):
-        status = {"ok": "OK", "help": "NEEDS HELP", "pending": "no answer"}.get(r["status"], r["status"])
+        status = {"ok": "OK", "help": "NEEDS HELP", "resolved": "HELP RESOLVED", "pending": "no answer"}.get(r["status"], r["status"])
+        if r.get("resolved_at"):
+            status += f" by {r.get('resolved_by') or 'unknown'} at {time.strftime('%Y-%m-%d %H:%M %Z', time.localtime(r['resolved_at']))}"
         lines.append(f"{_name_of(r['node_id'])} ({r['node_id']}): {status}")
     return "\n".join(lines)
 
@@ -184,7 +196,7 @@ def run_welfare_tasks(now=None):
     gb_db.mark_welfare_reminded(check["id"], pending)
     logging.info(f"Welfare check {check['id']}: reminding {len(pending)} subscriber(s) who have not answered.")
     for node_id in pending:
-        _send(f"Reminder: {check['message']}", node_id)
+        _send(f"Reminder: {check['message']}", node_id, check["id"])
 
 
 def cmd_welfare(sender, args):

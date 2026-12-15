@@ -1,8 +1,8 @@
-# GuardianBridge - About
+# About GuardianBridge 1.6
 
-![MOP operator screen](Docs/Images/v1.6/mop-home.png)
+[Radio quick reference](Docs/QUICK_REFERENCE.md) · [System guide](README.md) · [Release notes](UPDATES.md)
+
 MOP Home Display: The live Mesh Operator Panel view used for real-time monitoring, incident awareness, and rapid response actions.
-![MAP Status](Docs/Images/v1.6/map-status.png)
 MAP Status: The Admin Panel status dashboard showing system health, node visibility, and operational state at a glance.
 
 GuardianBridge is a community-resilience communications suite that keeps people connected when traditional infrastructure fails. It pairs long-range LoRa mesh radios (Meshtastic) with a local server to provide messaging, alerts, and coordination even when cellular or broadband are down. When internet is available (for example, via satellite), the system bridges to email and weather services; when it is not, it still operates locally on the mesh.
@@ -88,9 +88,11 @@ GuardianBridge supports a full SOS lifecycle:
 
 1. Users can trigger SOS (general, police, fire, medical).
 2. The dispatcher requests a location update and logs the event.
-3. Responders with matching SOSX profile TAGs are notified and can ACK/RESPOND.
+3. Responders with the matching tag can send `ACK 42` or `RESPONDING 42` for incident #42.
 4. Operators see a live incident hierarchy (sender, responders, acknowledgers).
-5. Admins can stand down an incident when resolved.
+5. Operators match the sender and ID before clearing the incident. An outdated clearance cannot close a replacement incident.
+
+Use the number after **#** on an alert or responder menu. The `active` summary numbers rows by position. A real SOS from a drill sender opens a fresh incident, so earlier acknowledgments do not carry over.
 
 The operator console also provides:
 
@@ -100,7 +102,6 @@ The operator console also provides:
 
 GuardianBridge also performs active welfare check-ins during an SOS. It periodically pings the sender and, if there is no response after multiple attempts, automatically escalates the alert as UNRESPONSIVE for responders.
 
-![MOP during two SOS](Docs/Images/v1.6/close-mop-newsos.png)
 *MOP during two SOS: flashing banner, the senders in red, one card per SOS with the person's details.*
 
 ## Mapping and Location
@@ -114,7 +115,7 @@ If address coordinates are enabled and valid, the map uses them; otherwise it fa
 
 ## Security and Privacy Considerations
 
-1. Mesh messages are encrypted end-to-end by Meshtastic.
+1. The gateway processes messages and stores operational records. Treat chat, subscriber information, channel keys and printed reports as sensitive.
 2. The web UI requires authentication.
 3. Address coordinates are optional and should be used with consent.
 
@@ -125,23 +126,15 @@ If address coordinates are enabled and valid, the map uses them; otherwise it fa
 3. Scales from a small neighborhood to a regional volunteer network.
 4. Supports optional internet bridging (email, NWS data).
 
-## Release Operations
+## Monitoring and recovery
 
-Recommended command sequence before a production release:
+**DEGRADED** identifies specific service problems on the readiness display. Check when the dispatcher last reported before interpreting any counts. Current queues show waiting messages, pending radio confirmations and pending retries. Delivery totals reset at startup.
 
-1. Preflight gate:
-   - `python3 /opt/GuardianBridge/scripts/pre_release_preflight.py`
-2. Build release artifact:
-   - `python3 /opt/GuardianBridge/scripts/build_release_artifact.py`
-3. Confirm fresh DB backup exists in `AutoBackUp/`.
+Tracked messages can wait 180 seconds for a receipt. A missed receipt can lead to a retry even if the first message arrived. The gateway retains pending confirmations across restarts. Only a responder’s own message indicates that they have acknowledged or are on the way.
 
-Rollback procedure (single command):
+A welfare check records OK, HELP, resolved requests and unanswered prompts. A cleared SOS during the check records the actor and resolution time. A closed check retains its results and leaves open incidents active.
 
-1. Restore latest backup and restart service:
-   - `python3 /opt/GuardianBridge/scripts/rollback_guardianbridge.py --yes`
-2. To select a specific backup:
-   - `python3 /opt/GuardianBridge/scripts/rollback_guardianbridge.py --list-backups`
-   - `python3 /opt/GuardianBridge/scripts/rollback_guardianbridge.py --backup-file /opt/GuardianBridge/AutoBackUp/guardianbridge_db_YYYYMMDD_HHMMSS.db --yes`
+The panels show software version, deployment time, backup drive availability, last verified copy and last successful restore test. Each release manifest contains both archive and per-file checksums. See the [deployment guide](Docs/Guide%20to%20Deploying%20GuardianBridge.md) and [rebuild procedure](Docs/REBUILD.md).
 
 ## Quick Feature List
 
@@ -160,7 +153,7 @@ Rollback procedure (single command):
 
 Below are the user-facing commands that can be sent as Direct Messages to the gateway over the mesh, and what each does. For structured commands, you can use either `/` or `,` as separators (spaces after separators are accepted but not required).
 
-1. `help` or `?` - Shows a list of available commands (a one-message summary on slow modem presets; `? more` for the full list). Examples: `help`, `?`, `? more`
+1. `?` shows commands. Use `? more` for the full list on slow presets. A participant’s bare `HELP` during an open welfare check raises an SOS.
 2. `subscribe` - Subscribes you to all automated broadcasts. Example: `subscribe`
 3. `unsubscribe` - Unsubscribes you from all broadcasts. Example: `unsubscribe`
 4. `status` - Shows your current name, subscription settings, and assigned tags. Example: `status`
@@ -187,7 +180,7 @@ Below are the user-facing commands that can be sent as Direct Messages to the ga
 25. `unblock/email@addr.com` - Admin only. Removes an email address from the blocklist. Examples: `unblock/spam@example.com`, `unblock,spam@example.com`, `unblock spam@example.com`
 26. `hello` or `hi` - Returns server name/version, local server time, current weather, and forecast. Examples: `hello`, `hi`
 27. `Y` / `YES` / `OK` - Answers an SOS check-in or a welfare check. Example: `OK`
-28. `SOS TEST` - Link test: confirms the gateway hears you; nobody is alerted. From an admin, a full SOS drill marked [TEST]. Example: `SOS TEST`
+28. `SOS TEST` checks the link for non-admins with no active incident. For an admin it starts a labeled drill.
 29. `gateway` or `gw` - Gateway status (radio, internet, NOAA receiver, active alerts and SOS). Example: `gateway`
 30. `welfare start` / `welfare status` / `welfare end` - Admin only. Runs a welfare check; members answer `OK` or `HELP` (HELP raises an SOS). Example: `welfare start`
 31. `stock` - Community stock: offer, need, available, reserve, claim, release, return, have, renew, mine. `stock` alone shows the menu. Examples: `stock offer/10 gal water/share/Community Hub`, `stock available`, `stock reserve 12`
@@ -206,15 +199,9 @@ MAP and MOP manual service triggers (weather fetch, email processing) plus MAP d
 
 ## Appendix: About Image Notes
 Screenshots of v1.6 from a demo gateway (made-up members, masked positions).
-![MAP admin sign-in](Docs/Images/v1.6/close-map-login.png)
 This is the administrative authentication boundary for the web control plane. Friendly in layout but strict in effect, it protects privileged operations that can alter queue state, subscriber records, and runtime behavior.
-![MAP Status](Docs/Images/v1.6/map-status.png)
 This view packages advanced health and freshness signals into a readable operator dashboard. It helps teams verify that background jobs are current and that queue or service anomalies are detected early.
-![MAP user editor](Docs/Images/v1.6/close-user-edit.png)
 This editor is where subscriber metadata becomes operationally useful data. Accurate profile, coordinate, and contact fields improve routing decisions, map rendering quality, and SOS responder context.
-![MOP operator screen](Docs/Images/v1.6/mop-home.png)
 This is the live operations surface for fast situational awareness. It merges map state, node activity, and service health in a way that supports quick technical decisions without overwhelming the operator.
-![SOS Incident Command](Docs/Images/v1.6/map-sos.png)
 The SOS panel is optimized for incident urgency and response velocity. It keeps critical alert context visible so acknowledgement and escalation actions can happen quickly and consistently.
-![MOP Chat](Docs/Images/v1.6/mop-chat.png)
 This direct-message path is the precise channel for user-specific coordination. It is especially helpful for technical triage, targeted instructions, and confirmation loops that should not appear in public channel traffic.

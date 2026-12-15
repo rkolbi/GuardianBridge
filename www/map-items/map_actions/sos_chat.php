@@ -36,9 +36,12 @@ directory.";
 
         if ($action === 'admin_clear_sos') {
             $node_id_to_clear = $_POST['node_id'] ?? null;
-            if ($node_id_to_clear) {
+            $incident_id = filter_var($_POST['incident_id'] ?? null, FILTER_VALIDATE_INT);
+            if ($node_id_to_clear && $incident_id > 0) {
                 $command_data = [
                     'command' => 'admin_clear_sos',
+                    'incident_id' => $incident_id,
+                    'requested_by_actor' => $audit_actor,
                     'node_id' => $node_id_to_clear
                 ];
                 $queued_file = '';

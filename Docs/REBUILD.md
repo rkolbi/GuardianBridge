@@ -1,6 +1,10 @@
 # Rebuilding the GuardianBridge gateway on new hardware
 
-Use this when the gateway computer is lost or broken. Everything needed is on the backup drive
+**Version 1.6 · December 15, 2026** · [Deployment guide](Guide%20to%20Deploying%20GuardianBridge.md)
+
+Use this for replacement hardware. Keep the original gateway offline during cutover to prevent two dispatchers from serving the same identity. Check the manifest for missing items. A Git checkout alone does not include member records, credentials or radio keys.
+
+Look for the nightly recovery set on the backup drive
 (`/mnt/USB/GuardianBridge-backups`, or wherever `EXTERNAL_BACKUP_DIR` points), written nightly:
 
 | File | What it is |
@@ -10,7 +14,7 @@ Use this when the gateway computer is lost or broken. Everything needed is on th
 | `radio_config_<date>.json` | the radio's settings, including channel keys |
 | `rebuild_kit_<date>.tar.gz` | the code, web files, system configuration and this checklist |
 
-These files hold personal and medical details and secrets: keep them private (they are 0600).
+These files can contain personal and medical data, credentials and channel keys. Verify access on the actual filesystem. Keep an untouched copy of the recovery set.
 The daily restore test (MAP, Status tab, Readiness card) shows whether the newest copies were
 restorable. Use the newest set whose restore test passed.
 
@@ -18,7 +22,9 @@ restorable. Use the newest set whose restore test passed.
 
 ```bash
 mkdir -p ~/gb-rebuild && cd ~/gb-rebuild
-tar -xzf /mnt/USB/GuardianBridge-backups/rebuild_kit_<date>.tar.gz
+read -rp 'Backup date (YYYYMMDD): ' DAY
+DRIVE=/mnt/USB/GuardianBridge-backups
+tar -xzf "$DRIVE/rebuild_kit_${DAY}.tar.gz"
 cat manifest.txt          # anything listed as missing must be collected by hand
 ```
 
@@ -31,7 +37,7 @@ and `system/` (systemd units, crontab, logrotate and Apache config, permissions,
 sudo apt install apache2 libapache2-mod-php php-sqlite3 python3 python3-venv sqlite3 acl   # PHP runs inside Apache (mod_php), as on the original gateway
 sudo apt install rtl-sdr multimon-ng ffmpeg # only with the NOAA weather radio receiver (ffmpeg: Weather radio button)
 sudo groupadd -f guardian
-sudo useradd --system --create-home --groups dialout,guardian meshweather   # see system/permissions.txt
+sudo useradd --system --create-home --user-group --groups dialout,guardian,www-data meshweather   # see system/permissions.txt
 ```
 
 ## 3. Program and Python environment
@@ -47,9 +53,11 @@ sudo mkdir -p /opt/GuardianBridge/data /opt/GuardianBridge/AutoBackUp
 ## 4. Settings, database, permissions
 
 ```bash
-sudo cp /mnt/USB/GuardianBridge-backups/env_<date>.txt /opt/GuardianBridge/.env
-sudo cp /mnt/USB/GuardianBridge-backups/guardianbridge_db_<date>_<time>.db /opt/GuardianBridge/data/guardianbridge.db
-sudo cp /mnt/USB/GuardianBridge-backups/radio_config_<date>.json /opt/GuardianBridge/AutoBackUp/radio_config_backup.json
+ls "$DRIVE"/guardianbridge_db_*.db
+read -rp 'Verified database filename, including .db: ' DB_FILE
+sudo install -o meshweather -g www-data -m 0660 "$DRIVE/env_${DAY}.txt" /opt/GuardianBridge/.env
+sudo install -o meshweather -g www-data -m 0660 "$DRIVE/$DB_FILE" /opt/GuardianBridge/data/guardianbridge.db
+sudo install -o meshweather -g www-data -m 0600 "$DRIVE/radio_config_${DAY}.json" /opt/GuardianBridge/AutoBackUp/radio_config_backup.json
 ```
 
 Then set owners, modes and the `data/` ACL as recorded in `system/permissions.txt`
@@ -58,7 +66,9 @@ Then set owners, modes and the `data/` ACL as recorded in `system/permissions.tx
 ```bash
 sudo chown meshweather:www-data /opt/GuardianBridge/.env /opt/GuardianBridge/data /opt/GuardianBridge/AutoBackUp
 sudo chmod 660 /opt/GuardianBridge/.env
-sudo chmod 2770 /opt/GuardianBridge/data
+sudo chown meshweather:www-data /opt/GuardianBridge
+sudo chmod 2775 /opt/GuardianBridge
+sudo chmod 2770 /opt/GuardianBridge/data /opt/GuardianBridge/AutoBackUp
 sudo chown meshweather:www-data /opt/GuardianBridge/data/guardianbridge.db && sudo chmod 660 /opt/GuardianBridge/data/guardianbridge.db
 # the ACL section of system/permissions.txt, saved as data.acl:
 sudo setfacl --restore=data.acl
@@ -79,6 +89,10 @@ or the map shows without background tiles.
 
 ## 6. Services and scheduled jobs
 
+Before starting, review the recovered database offline. Use the read-only checks in the [upgrade checklist](Guide%20to%20Deploying%20GuardianBridge.md). Reconcile active incidents, old email, pending command jobs, radio messages and welfare checks with the shift log. A restored queue can replay messages. Keep the original radio configuration backup separate. Connect the intended radio before enabling the dispatcher.
+
+Confirm the copied service units use the restored interpreter and account. Merge the crontab with any existing jobs on a repurposed host. The example assumes a fresh host.
+
 ```bash
 sudo cp -r system/systemd/. /etc/systemd/system/
 sudo systemctl daemon-reload
@@ -90,7 +104,7 @@ sudo cp system/logrotate.guardianbridge /etc/logrotate.d/guardianbridge
 
 ## 7. Radio
 
-Plug in the Meshtastic radio (USB). If it is a replacement radio, open MAP, Radio tab, and restore
+If the connected USB radio is a replacement, open MAP, Radio tab, and restore
 the settings from the backup straight away (this restores the channel keys, so the mesh can read
 it again). Do it promptly: the gateway saves the connected radio's settings to that same file every
 few hours, and with a blank replacement radio that would replace the good copy. If that happened,
@@ -98,11 +112,11 @@ copy `radio_config_<date>.json` from the backup drive again (step 4) and restore
 
 ## 8. Check
 
-- MAP, Status tab: dispatcher running, radio connected, Readiness card green.
+- Run section 8 of the deployment guide. Verify the automatic SQLite migration and record the activation time using `data/deployment.ok`.
+- Confirm the dispatcher and radio are live. Review any DEGRADED reasons. Confirm incident IDs on both panels and reconcile any restored queues.
 - Run the restore test by hand:
   `sudo -u meshweather /opt/GuardianBridge/.venv/bin/python /opt/GuardianBridge/scripts/restore_drill.py`
-- Send a test message from a radio and a test email to admins (Readiness card).
+- Send a routine `gateway` DM. Coordinate any test email with administrators first.
 - Check that the backup drive is mounted again (`EXTERNAL_BACKUP_DIR`), so nightly copies resume.
 
-![Health lights all green](Images/v1.6/close-lights.png)
 *A healthy gateway: all lights green (grey for parts not in use).*

@@ -94,6 +94,23 @@
                     const data = await response.json();
                     gbConn.dash = data;
                     if (Array.isArray(data.leds)) gbRenderLeds(data.leds);
+                    const details = data.readiness && data.readiness.details;
+                    const detailBox = document.getElementById('gb-readiness-details');
+                    if (detailBox && details) {
+                        const rows = details.lines.map(line => {
+                            const p = document.createElement('p');
+                            p.className = 'text-sm text-slate-300';
+                            p.textContent = line;
+                            return p;
+                        });
+                        if (details.issues.length) {
+                            const warning = document.createElement('p');
+                            warning.className = 'text-red-300 font-bold';
+                            warning.textContent = 'DEGRADED · ' + details.issues.join(' · ');
+                            rows.unshift(warning);
+                        }
+                        detailBox.replaceChildren(...rows);
+                    }
                     if (data.weather_alerts_active) gbRenderWxAlerts(data.weather_alerts_active);
 
                 // 1. Update System Health Panel
@@ -221,7 +238,7 @@
                             return `
                                 <div class="${log.active ? 'bg-red-900/40 border border-red-500/40' : 'bg-black/20'} p-4 rounded-lg">
                                     <div class="flex justify-between items-center mb-1 gap-2">
-                                        <span class="font-bold text-red-300">${log.drill ? '[TEST DRILL] ' : ''}SOS: ${escapeHTML(String(log.sos_type || 'GENERAL'))}${log.active ? ' <span class="text-yellow-300 text-sm">(active)</span>' : ''}</span>
+                                        <span class="font-bold text-red-300">${log.drill ? '[TEST DRILL] ' : ''}SOS #${Number(log.id)}: ${escapeHTML(String(log.sos_type || 'GENERAL'))}${log.active ? ' <span class="text-yellow-300 text-sm">(active)</span>' : ''}</span>
                                         <span class="text-sm text-slate-400">${escapeHTML(when)} <a href="?view=report&amp;sos=${Number(log.id)}" target="_blank" rel="noopener" class="underline ml-2">Report</a></span>
                                     </div>
                                     <p class="text-sm">From <b>${escapeHTML(String(info.name || 'N/A'))}</b> <span class="font-mono text-slate-400">${escapeHTML(String(log.node_id || ''))}</span>${phone}</p>
@@ -240,10 +257,14 @@
                 }
                 {
                     const adminClearForm = document.getElementById('admin-clear-sos-form');
-                    if (adminClearForm) {
+                    if (adminClearForm && formToSubmit !== adminClearForm) {
                         const clearButton = adminClearForm.querySelector('button');
                         const nodeIdInput = adminClearForm.querySelector('input[name="node_id"]');
-                        if (data.active_sos_node_id) {
+                        const incident = (data.active_sos_list || [])[0];
+                        const id = Number(incident && incident.incident_id);
+                        adminClearForm.elements.incident_id.value = id > 0 ? id : '';
+                        clearButton.textContent = id > 0 ? 'Clear SOS #' + id : 'Admin Clear Active SOS';
+                        if (data.active_sos_node_id && id > 0) {
                             nodeIdInput.value = data.active_sos_node_id;
                             clearButton.disabled = false;
                             clearButton.classList.remove('btn-secondary');
@@ -311,7 +332,8 @@
                 if (a.key) { li.dataset.wxAlert = a.key; li.setAttribute('role', 'button'); li.tabIndex = 0; li.title = 'Show the full alert'; }  // wx_alert_popup.js
                 li.append(el('span', 'gb-wx-event', a.event || 'Alert'));
                 if (a.until) li.append(el('span', 'gb-wx-until', a.until));
-                if (a.source && a.source !== 'NWS') li.append(el('span', 'gb-wx-src', a.source));
+                if (a.source) li.append(el('span', 'gb-wx-src', a.source));
+                if (a.times) li.append(el('span', 'gb-wx-until', a.times));
                 li.append(el('span', 'gb-wx-headline', a.headline));
                 list.append(li);
             });
@@ -857,7 +879,7 @@
                     }
                     lastNodesSignature = nodesSignature;
 
-                    const activeSosIds = new Set(nodes.filter(n => n.sos).map(n => n.node_id));
+                    const activeSosIds = new Set(nodes.filter(n => n.sos).map(n => n.incident_id || n.node_id));
                     acknowledgedSosNodes.forEach(nodeId => {
                         if (!activeSosIds.has(nodeId)) {
                             acknowledgedSosNodes.delete(nodeId);
@@ -986,8 +1008,9 @@
                     <form method="POST" class="inline-block mr-2 stand-down-form">
                         <input type="hidden" name="csrf_token" value="${csrfToken}">
                         <input type="hidden" name="action" value="admin_clear_sos">
+                        <input type="hidden" name="incident_id" value="${Number(node.incident_id) || 0}">
                         <input type="hidden" name="node_id" value="${escapeHTML(node.node_id)}">
-                        <button type="submit" class="btn btn-red btn-sm" title="Clear this SOS alert.">STAND DOWN</button>
+                        <button type="submit" class="btn btn-red btn-sm" title="Clear this SOS alert.">STAND DOWN #${Number(node.incident_id) || 0}</button>
                     </form>
                 `;
             }
@@ -1021,12 +1044,12 @@
         function updateSosBanner(nodes) {
             if (!sosBanner || !sosBannerText) return;
             activeSosNodeId = null; // Reset
-            const activeSosNode = nodes.find(node => node.sos && !acknowledgedSosNodes.has(node.node_id));
+            const activeSosNode = nodes.find(node => node.sos && !acknowledgedSosNodes.has(node.incident_id || node.node_id));
 
             if (activeSosNode) {
-                activeSosNodeId = activeSosNode.node_id;
+                activeSosNodeId = activeSosNode.incident_id || activeSosNode.node_id;
                 const name = activeSosNode.full_name || activeSosNode.name || activeSosNode.node_id;
-                sosBannerText.textContent = `🚨 ACTIVE ALERT: ${activeSosNode.sos} from ${name} 🚨 (open SOS tab)`;
+                sosBannerText.textContent = `🚨 ACTIVE ALERT #${Number(activeSosNode.incident_id)}: ${activeSosNode.sos} from ${name} 🚨 (open SOS tab)`;
                 sosBanner.style.display = 'flex';
             } else {
                 sosBanner.style.display = 'none';
@@ -1916,7 +1939,7 @@
         if(clearSosForm) { clearSosForm.addEventListener('submit', function(e) { e.preventDefault(); showConfirmModal(`Delete ${gbN('sos_closed')} closed SOS record(s), the history of past emergencies? Active SOS (${gbN('sos_active')}) are kept. A backup copy of the database is saved first.`, this); }); }
         
         const adminClearSosForm = document.getElementById('admin-clear-sos-form');
-        if(adminClearSosForm) { adminClearSosForm.addEventListener('submit', function(e) { e.preventDefault(); showConfirmModal(`Stand down the active SOS from ${gbFormNode(this)}? The sender and responders are told it is over and check-ins stop. Only do this once the person is confirmed safe.`, this); }); }
+        if(adminClearSosForm) { adminClearSosForm.addEventListener('submit', function(e) { e.preventDefault(); showConfirmModal(`Stand down SOS #${this.elements.incident_id.value} from ${gbFormNode(this)}? The sender and responders are told it is over and check-ins stop. Only do this once the person is confirmed safe.`, this); }); }
 
         const broadcastDeleteForm = document.getElementById('broadcast-modal-delete-form');
         if (broadcastDeleteForm) { broadcastDeleteForm.addEventListener('submit', function(e) { e.preventDefault(); showConfirmModal('Are you sure you want to permanently delete this broadcast job?', this); }); }

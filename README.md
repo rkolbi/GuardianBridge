@@ -1,16 +1,14 @@
-# GuardianBridge - System Documentation
+# GuardianBridge 1.6 · System guide
 
-![MOP operator screen](Docs/Images/v1.6/mop-home.png)
+**Vigil · December 15, 2026** · [Quick reference](Docs/QUICK_REFERENCE.md) · [Operator runbook](Docs/OPERATOR_RUNBOOK.md) · [Deployment](Docs/Guide%20to%20Deploying%20GuardianBridge.md) · [Rebuild](Docs/REBUILD.md) · [Architecture](Docs/ARCHITECTURE.md) · [Release notes](UPDATES.md)
+
 MOP, the operator screen: live map and nodes, the SOS and its responder, and the gateway's status at a glance.
 
-![MAP Status](Docs/Images/v1.6/map-status.png)
-MAP, the admin panel: health lights, active weather alerts and the Status dashboard. (Demo data: see section 12.)
+MAP, the admin panel: health lights, active weather alerts and the Status dashboard. (Demo data: see section 11.)
 
 ## Why GuardianBridge is Essential for Your Community
 
-In times of severe weather, natural disasters, or infrastructure failure, our most basic systems (cellular networks, internet, and power) are often the first to disappear. This leaves communities disconnected and vulnerable. **GuardianBridge was built to solve this problem.**
-
-It acts as a resilient communication hub, ensuring that even when all other systems are down, your community can stay informed, connected, and coordinated. It's more than just a tool; it's a lifeline that provides critical information and a means of contact, empowering neighborhoods to support each other through any crisis. When connected to a satellite internet provider like Starlink, it remains resilient to local terrestrial infrastructure damage, as satellite internet often stays online when cable and cellular go dark.
+GuardianBridge connects a local Meshtastic network to volunteer responders, weather alerts and email. Mesh delivery depends on radio coverage, power and a running gateway. Internet loss can interrupt email and online weather updates while local radio traffic continues. A radio receipt alone cannot tell you whether a person has responded.
 
 ## Table of Contents
 
@@ -20,13 +18,12 @@ It acts as a resilient communication hub, ensuring that even when all other syst
   4. Functionality Deep-Dive
   5. The Admin & Operator Panels
   6. Installation & Setup
-  7. User & Admin Guides
-  8. System Architecture
-  9. File Structure
-  10. Troubleshooting
-  11. Project Roadmap
-  12. Appendix: Screenshots
-  13. License
+  7. System Architecture
+  8. File Structure
+  9. Troubleshooting
+  10. Project Roadmap
+  11. Appendix: Screenshots
+  12. License
 
 ## 1\. What is GuardianBridge?
 
@@ -64,7 +61,7 @@ GuardianBridge provides a rich set of automated and on-demand features to keep y
   * **Operator/Admin Audit Trail**: High-impact web actions are recorded in an SQLite-backed audit log (actor, panel, action, target, timestamp, and details), shown in MAP/MOP with role-scoped visibility, exportable as JSON/CSV, and bounded by retention controls.
   * **User Self-Service**: Users can subscribe, unsubscribe, register a name, and toggle individual broadcast types using simple direct messages to the gateway.
   * **SOS Emergency Alert System**: Users can trigger an alert (general, police, fire, medical) and admins can manage the response, including remote clearance.
-  * **Multi-Incident SOS Coordination**: When multiple incidents are active, responders can disambiguate with numbered `ACK`/`RESPONDING` commands (for example, `RESPONDING 2`) and MAP/MOP group responders under the selected incident for clear command visibility.
+  * **Multi-Incident SOS Coordination**: When multiple incidents are active, responders can use the incident ID shown on the alert (for example, `RESPONDING 42` for #42) and MAP/MOP group responders under the selected incident for clear command visibility.
   * **Personalized SOS Profiles**: Subscriber records support emergency point-of-contact/next-of-kin details and an SOS notify list (email addresses, node IDs, or usernames) to fan out alerts to trusted contacts.
   * **Satellite-Resilient**: When the gateway server is connected to a satellite internet provider like Starlink, it remains resilient to local terrestrial infrastructure damage, as satellite internet often stays online when cable and cellular go dark.
 
@@ -78,455 +75,104 @@ The `weather_fetcher.py` script uses your configured `LATITUDE` and `LONGITUDE` 
 
 With an RTL-SDR dongle and antenna, `noaa_same_receiver.py` (service `guardianbridge-noaa`) decodes NOAA Weather Radio SAME alerts for your county codes (`SAME_FIPS_CODES`) and sends them to alert subscribers, even when the internet is down. An event reported by both NWS and the radio is sent once. In MAP > Radio (last card, NOAA Weather Radio receiver) the station is **Auto** (strongest of the 7 channels) or **Manual** (a channel you choose, e.g. your county's assigned transmitter, fine-tunable in 0.001 MHz steps); **Scan now** lists every channel's signal strength. Station changes apply within about 10 seconds without a restart. Admins are told if no weekly test has been heard for 8 days.
 
-![MAP Radio tab, NOAA Weather Radio receiver card](Docs/Images/v1.6/close-radio-noaa.png)
 *MAP > Radio, NOAA Weather Radio receiver: station choice and fine-tuning, the last test heard, Scan now, the stations near the gateway with the counties they serve, and the SAME county codes.*
 
 **Weather radio button** (MAP header next to Logout, MOP operator bar next to Log Off): plays the station the receiver is tuned to, live in the browser (sign-in required, up to 8 listeners, a few seconds behind). Listeners get a voice filter and noise reduction; the alert decoder always gets the untouched audio, and listening never delays it. Green = playing; amber = no audio, with the reason on hover (no dongle, scanning, receiver stopped). After a page reload, click it again (browsers need a click before sound). Needs `ffmpeg`; turn it off with `NOAA_AUDIO_ENABLED=False` in `.env` and restart `guardianbridge-noaa`.
 
-![Weather radio button playing](Docs/Images/v1.6/close-weather-radio.png)
 *The Weather radio button in the MAP header, green while it plays ("Weather radio 162.525 ON").*
 
 **No station heard**: the receiver also checks that it hears a station at all. A knocked-over antenna or loose cable leaves it "listening" to pure static, and radio alerts would silently stop. After 15 minutes of static only, the NOAA light turns amber ("No station"), the readiness cards and the `gateway` reply say so, and admins get one notice (and one when the station is heard again). Static has a flat loudness; a station's voice rises and falls, which does not depend on gain. `NOAA_SIGNAL_CHECK=False` turns it off.
 
-![NOAA light amber: No station](Docs/Images/v1.6/close-lights-nostation.png)
 *Static only for 15 minutes: the NOAA light turns amber, "No station".*
 
-![Readiness card: no station heard](Docs/Images/v1.6/close-readiness-nostation.png)
 *The readiness card says what to check: "listening, but NO STATION HEARD (only static: check the antenna)".*
 
 #### Disaster Operations
 
-* **Welfare check**: ask every subscriber "Are you OK?"; replies (OK / HELP / no answer) appear with last-known location, HELP raises an SOS, and admins get the summary.
-* **Drills**: `SOS TEST` runs the whole SOS path marked [TEST], without alerting the public.
+* **Welfare check**: ask eligible subscribers "Are you OK?"; results (OK / HELP / resolved / no answer) appear with last-known location, HELP raises an SOS, and admins get the summary.
+* **Drills**: With no open incident for the sender, an admin’s `SOS TEST` starts a labeled drill. For a non-admin it checks the link.
 * **Radio tab** (MAP): view and change every setting of the gateway radio, with a backup before each change and auto-undo of mesh-affecting changes unless confirmed; download and install new firmware over USB (ESP32 radios), with automatic fallback to the old firmware.
 * **Readiness card** (MAP Status): radio, internet, NOAA receiver, responders per SOS type, email, backups.
 * **Admin notices** by mesh and email: restarts, internet lost/restored, receiver on/offline, failing email, deaf radio.
 * **Community stock**: members offer spare supplies, tools or help, post needs, reserve offers and confirm pickup with `STOCK` commands; borrowed items are tracked until returned, reservations and listings expire automatically, and operators manage it in MAP > Stock.
-* **Message delivery**: direct messages ask for a delivery receipt. Undelivered ones are kept and resent when the radio is next heard, a few minutes after the failure (up to 5 times, for up to 12 hours; SOS messages keep their priority). Messages are spaced to suit the radio's modem preset (on LONG_SLOW one full message takes about 13 seconds on air), and admins are told only about messages still unconfirmed after 30 minutes. Texts too long for one radio packet (about 200 bytes) are sent as numbered parts ending "(1/2)", "(2/2)". Messages waiting when the dispatcher stops are sent after it restarts.
+* **Message delivery**: direct messages ask for a delivery receipt. Undelivered ones are kept and resent when the radio is next heard, a few minutes after the failure (up to 5 times, for up to 12 hours; SOS messages keep their priority). Messages are spaced to suit the radio's modem preset (on LONG_SLOW one full message takes about 13 seconds on air), and admins are told only about messages still unconfirmed after 30 minutes. Texts too long for one radio packet (about 200 bytes) are sent as numbered parts ending "(1/2)", "(2/2)". After restart, the dispatcher restores eligible unsent messages and honors outstanding confirmation deadlines.
 * **Printouts**: Join Kit (channel QR and command card for new users), **paper roster** (everyone's contact details, coordinates and responders, for the go-bag), and SOS / welfare incident reports.
 
-![MAP Welfare tab with an open check](Docs/Images/v1.6/close-welfare.png)
 *An open welfare check: one HELP (which raised an SOS), two not answered yet, three OK, each with when they were last heard and where.*
 
-![Emergency Readiness card](Docs/Images/v1.6/close-readiness.png)
 *The readiness card on MAP > Status: what would let you down in an emergency, at a glance.*
 
-![MAP Stock tab](Docs/Images/v1.6/close-stock.png)
 *Community stock: an offer reserved for pickup and two open needs, with the operator actions.*
 
-![Join Kit printout](Docs/Images/v1.6/close-joinkit.png)
-*The Join Kit: the channel QR code, set-up steps and the command card for new users.*
+### User & Admin Guides
 
-![Paper roster printout](Docs/Images/v1.6/close-roster.png)
-*The paper roster for the go-bag: responders by SOS type, and everyone's phones, addresses and last-known positions (masked here).*
+> **Print or save this section.** It lists every command members can send from a radio, with an example of each, and the email features for authorized users. Keep a printed copy in the go-bag and next to the gateway, and give one to each member (or save it on their phone): during an emergency there may be no internet to look it up, and the gateway does not answer unknown words.
 
-#### Two-Way Email Gateway
+#### End-User Guide (Commands Sent from a Radio)
 
-  * **Sending (Mesh -\> Email)**: A user sends a DM to the gateway: `email/recipient@domain.com/Subject/Body`. The dispatcher enqueues this task in the SQLite `outgoing_emails` table. The `email_processor.py` cron job picks it up, sends the email, and includes a helpful footer explaining how to reply.
-  * **Receiving (Email -\> Mesh)**: A person sends an email to the gateway's address. The system uses a 4-tier logic to find the recipient:
-    1.  It first checks the subject line for a node ID (e.g., `!a1b2c3d4`) or registered name.
-    2.  If not found, it checks the full "To:" header for a node ID.
-    3.  If not found, it checks the email body for the "sent the following message:" watermark from a previous reply.
-    4.  As a last resort, it scans the entire email body for any node ID.
-        The `email_processor.py` script then intelligently strips the original message from the reply and enqueues a command job in SQLite (`command_jobs`). The dispatcher processes that queue with retry/backoff, leasing, duplicate suppression via receipt IDs, and dead-letter capture for invalid payloads.
-  * **Broadcast (Email -\> Mesh)**: An authorized admin sends an email to the gateway's address with the subject `broadcast`. The system verifies the sender's permissions, prefixes the message with "FM [Admin Name]:", and broadcasts it to the entire network. A confirmation or rejection email is automatically sent back to the sender. If the subject is `!broadcast` or `broadcast!`, an audible bell character is prepended to the message for an alert.
-
-#### Tag-Based Group Messaging
-
-This powerful feature allows for targeted communication to specific groups. Tags (e.g., `CERT`, `MEDICAL`) are assigned to users by an administrator in the web panel. This provides a secure way to manage group membership.
-
-  * **Email to Tag Group**: An authorized user can send a message to all members of one or more groups by sending an email to the gateway address with a subject like `Tag CERT MEDICAL`. The system finds all users who have either the `CERT` or `MEDICAL` tag and relays the email body to them.
-  * **Node to Tag Group (Permanent Tags)**: A user with the "Node Tag Send" permission (granted by an admin) can send a message directly from their device to permanent tag groups using the `tagsend` command.
-  * **Temporary Groups (Open Access)**: Any user can use `tagin/GROUPNAME` to create or join a temporary group channel (for non-reserved names). Messages sent to those temporary groups are allowed without `node_tag_send` permission. Temporary groups are auto-pruned after `TEMP_GROUP_TTL_DAYS` of inactivity (default: 14 days). Admins can manage temporary-group lifecycle with `tagshut`, `tagopen`, and `tagkill`.
-
-![MAP Chat tab](Docs/Images/v1.6/close-chat.png)
-*MAP > Chat: the channel, with one-click targets for the admin, operator and responder tag groups (@ADMIN, @OP, @SOS, @SOSF, @SOSM, @SOSP).*
-
-![MAP user editor](Docs/Images/v1.6/close-user-edit.png)
-*The user editor (MAP > Users > More...): contact details, address coordinates, tags (here SOSM: a medical responder), SOS notify list, login password and permissions.*
-
-#### Flexible Scheduled Broadcasts
-
-Custom broadcasts are stored in the SQLite `dispatcher_jobs` table, managed by the web panel. The dispatcher checks jobs every minute and evaluates each job's rules (`days`, `start_time`, `stop_time`, `interval_mins`) to see if a broadcast is due. It tracks the `last_sent` timestamp within the database to ensure it respects the specified interval.
-
-![Broadcast job editor](Docs/Images/v1.6/close-broadcast-edit.png)
-*A scheduled broadcast: every Monday, Wednesday and Friday at 6:30 PM.*
-
-#### SOS Emergency Alert System
-
-A comprehensive SOS system allows users to signal for help and administrators to manage the response.
-
-  * **User Commands**: Users trigger alerts by sending `SOS` (general), `SOSP` (police), `SOSF` (fire), or `SOSM` (medical) as a Direct Message to the gateway. To cancel, they send `CLEAR`, `CANCEL`, or `SAFE`.
-  * **Backend Automation**: Upon receiving an SOS, the `meshtastic_dispatcher.py` immediately requests a fresh location update from the user's node. The event is logged in the `sos_log` table inside `guardianbridge.db` (SQLite) for persistent record-keeping. The alert is relayed as a high-priority DM to subscribed users with corresponding "responder" tags, including the sender's name and last known location with a map link.
-  * **Immediate Sender Feedback**: The sender receives instant confirmation that their SOS was received, then follow-up updates as acknowledgers/responders join the incident.
-  * **Multi-Incident Responder Selection**: If multiple alerts are active and a responder sends `ACK` or `RESPONDING` without a number, the gateway returns a numbered incident list and accepts `ACK <n>` / `RESPONDING <n>` to bind the responder to a specific incident.
-  * **Escalation Safety Nets**: Active check-in logic can escalate incidents to **UNRESPONSIVE** if the sender stops responding, and no-response escalation can rebroadcast alerts if tagged responders do not acknowledge in time.
-  * **Personal Notify Fan-Out**: Each user can define an SOS notify list (emails, node IDs, usernames) that receives their SOS in addition to official responder tags.
-  * **Active Status**: A user's active SOS status is recorded in the `node_status` table inside `guardianbridge.db`, persisting even if the node goes offline.
-  * **Admin Clearance**: Administrators can remotely clear an active SOS using the "Admin Clear SOS" button in the web UI. This sends a "STAND DOWN" message to responders and clears the SOS status.
-
-
-![MAP SOS tab](Docs/Images/v1.6/close-sos-incident.png)
-*MAP > SOS: the live incident (a medical SOS with its message, and Medic 1 responding), responder coverage per SOS type, and the SOS history with printable reports.*
-
-![MOP with two active SOS](Docs/Images/v1.6/close-mop-newsos.png)
-*MOP during two SOS: the flashing banner (Actions, Mute 5m, Sound, Acknowledge), both senders highlighted in the node list and on the map, and the new SOS card open with the person's details. Nobody has acknowledged it after 6 minutes, so the card warns to contact responders directly.*
-
-![SOS incident report](Docs/Images/v1.6/close-sos-report.png)
-*The printable SOS incident report: summary, timeline and a review section.*
-
-## 5\. The Admin & Operator Panels
-GuardianBridge ships with two complementary web UIs:
-
-* **Admin Panel (`map.php`)**: The full administrative dashboard for configuration, user management, and system operations.
-* **Mesh Operator Panel (`mop.php`)**: A live, operator-focused console with a compact overlay layout optimized for monitoring incidents, chat, and map activity.
-
-#### Admin Panel (map.php) Functional Guide by Tab
-
-* **Health lights**: A strip under the title on every tab, one light per part of the gateway: Dispatcher, Radio, Mesh (last heard another radio), Internet (UP/DOWN), NOAA Weather Radio, Email, Weather and Backups. Green is fine, amber needs a look, red is a problem, grey is not in use or not known (for example while the dispatcher is stopped). Hover for details; click a light to open the tab that explains it. The lights update with the page and dim if the page stops updating. Below the lights, every weather alert in effect now (NWS and NOAA Weather Radio, the same list members are sent), most severe first, with its end time. **Click an alert** (here, in the Status tab's Weather & Alerts card, or in MOP's status panel) for its full text: severity, urgency and certainty, when it was issued, begins and ends, the area, the National Weather Service's description (what, where, when, impacts) and what to do. A NOAA Weather Radio (SAME) alert only carries the event, area, originating station, county codes and times, so that is what it shows; when the internet is up, NWS lists the same alert with its full text.
-* **Status Tab**: Your main dashboard for monitoring the gateway's health: System Health, Emergency Readiness (internet, NOAA receiver, SOS responders, radio, email, backups and restore test), Weather & Alerts, and the System Metrics and Waiting Queues cards.
-  * **Nodes Tab**: The mesh map and the live node list (the tab shows how many nodes are listed). They refresh from `api_get_nodes.php` with adaptive backoff under failures (base interval from `POLLING_INTERVAL_MS`). Nodes with an active SOS are highlighted with a distinct red icon on the map and in the node list. The map uses mesh GPS coordinates by default, or **address coordinates** when a user has enabled "Use address coordinates for map display" (with automatic fallback if address coords are missing/invalid).
-  * **Chat Tab**: Provides a real-time interface for monitoring and participating in mesh network conversations. It uses event-stream updates first and falls back to interval polling (`CHAT_POLLING_INTERVAL_MS`) when needed. You can broadcast messages to the main channel or send Direct Messages (DMs) to a specific user. Filters allow you to selectively show or hide Direct Messages and system-generated server messages. Clicking a user's Node ID opens a dedicated DM chat modal for private conversations.
-  * **SOS Tab**: Everything for an emergency in one place. A red count on the tab shows active SOS. The live incident list (radios sending or responding, with STAND DOWN, Map It and an admin clear button) refreshes while the tab is open; responder coverage per SOS type; SOS history (latest 10) with printable reports and "Delete closed records" (active SOS kept, backup first); links to the SOS settings. Clicking the red alert banner opens this tab.
-  * **Actions Tab**: Allows you to perform manual tasks like forcing an immediate weather fetch or email processing cycle. You can view and clear the outgoing email queue, inspect/export the outgoing email quarantine, view the failed direct message queue, and manage command dead-letters (requeue or delete rows). The Actions tab also shows a recent audit activity feed with JSON/CSV export controls.
-  * **Broadcasts Tab**: A powerful interface for managing custom, automated messages. You can create recurring jobs (e.g., a "Good Morning" message every weekday) or one-time announcements for a specific date and time range.
-  * **Users Tab**: Provides full control over subscribers. You can edit user names, full names, phone numbers, email, addresses, notes, emergency point-of-contact/next-of-kin details, and SOS notify lists. You can also set **address latitude/longitude** and enable **"Use address coordinates for map display"** for that user. Subscriptions (alerts, weather, forecast) and advanced permissions (email send/receive/broadcast, node tag send) are managed here. You can manage assigned tags and set a "blocked" status to ignore all commands from a specific user. The tab displays both the assigned role and the live reported role from the node's radio, highlighting discrepancies.
-  * **Settings Tab**: Allows for easy editing of the system's core configuration file (`.env`) and provides SQLite maintenance actions (integrity check, WAL checkpoint, audit prune, backup, restore, vacuum). Backup/Restore/VACUUM are queued and executed by the dispatcher through SQLite command jobs (no web-side `systemctl` control required). This is where you can change GPS coordinates, email credentials, broadcast intervals, rate limits, weather data staleness (e.g., `WEATHER_DATA_MAX_AGE_MINUTES`), temporary group inactivity TTL (`TEMP_GROUP_TTL_DAYS`), outgoing email quarantine retention, and audit retention controls (`AUDIT_RETENTION_DAYS`, `AUDIT_MAX_ROWS`). **Remember to restart the dispatcher service after saving `.env` changes.**
-  * **Welfare Tab**: Start/end welfare checks and print their report; print the Join Kit and the paper roster.
-  * **Stock Tab**: Community stock, live (refreshes every 30 s): offers, reservations, borrowed items (overdue highlighted), open requests and activity history, with search, filters and operator actions (mark picked up, cancel reservation, mark returned, not returned, remove). MOP has the same view (Stock button) and a summary in its status panel.
-  * **Help/About Tab**: Contains this detailed system documentation and version information.
-
-
-![Health lights and weather alerts](Docs/Images/v1.6/close-lights.png)
-*The health lights and the active weather alerts, at the top of every MAP tab.*
-
-![Weather alert details popup](Docs/Images/v1.6/close-wx-popup.png)
-*Click an alert for the full National Weather Service text: severity, urgency, certainty, times, area, details and what to do.*
-
-![Missing contact details card](Docs/Images/v1.6/close-profile-gaps.png)
-*MAP > Users: members whose contact details responders would need are missing, with Ask to send them one message listing what to send.*
-
-![MAP Radio tab top cards](Docs/Images/v1.6/close-radio-top.png)
-*MAP > Radio: the gateway radio, its firmware, names and position, and the settings backups.*
-
-![Dispatcher service card](Docs/Images/v1.6/close-dispatcher-card.png)
-*MAP > Settings: the dispatcher service. Restart is held back while an SOS is active.*
-
-![Database maintenance card](Docs/Images/v1.6/close-db-maintenance.png)
-*MAP > Settings: database maintenance, restore source and the automatic backup interval.*
-
-#### Mesh Operator Panel (mop.php) Overview
-
-* **Operator Login**: Uses subscriber accounts that have a password hash set. After login, the operator console is optimized for live monitoring and incident response.
-* **Weather radio**: The operator bar has the same Weather radio button as MAP (live audio of the NOAA station; see NOAA Weather Radio above).
-* **Map + Node List**: A live map and compact node list update on the polling interval. The map respects the same coordinate rules as the admin panel: mesh GPS by default, address coords when enabled (with fallback).
-* **System Health Overlay**: A fixed panel on the lower-right shows dispatcher/radio status, latest exception details, dispatcher alert feed, queue/dead-letter signals, and last weather/email runs, plus current weather and the active weather alerts (click one for its full text).
-* **SOS Banner & Audio**: A flashing SOS banner appears at the top for unacknowledged alerts, with actions to open the Actions panel, mute audio for 5 minutes, toggle sound, and acknowledge. Optional SOS audio beeps continue until muted/acknowledged.
-* **Persistent SOS Popup**: A right-side card appears when an SOS is received, showing the SOS message and full person details (one card per SOS; + / - opens or folds it). It sits above the System Health panel, or over it when the screen is too short, so every card's title row stays on screen. It stays visible until the operator closes it. A **Map** button centers the map on the preferred coordinates for that node.
-* **Chat & DMs**: The chat modal supports filtering (DMs and server messages) and uses event-stream updates with automatic polling fallback. Operators can send channel messages, DMs, and bell alerts, and open a dedicated DM chat by clicking a user.
-* **User Info Popup**: Clicking a username in chat reveals a detailed profile, including mesh coordinates (if available) and address coordinates (if configured).
-* **Actions, Broadcasts, Users Modals**: MOP includes the same operational tools as the admin panel (manual actions, queues/quarantine, SOS incident command, broadcast scheduling, and subscriber management). The Actions modal includes the same recent audit activity feed plus JSON/CSV export; operators without admin-level privileges see a role-scoped view. Address coordinates and the "Use address coordinates for map display" toggle are available in the user editor.
-
-
-<img src="Docs/Images/v1.6/close-mop-phone-sos.png" alt="MOP on a phone during an SOS" width="300"> <img src="Docs/Images/v1.6/close-map-phone.png" alt="MAP on a phone" width="300">
-
-*Both panels work on a phone: MOP during an SOS (left) and the MAP Status tab (right).*
-
-## 6\. Installation & Setup
-
-This guide walks you through the complete setup for both the backend services and the web admin panel.
-
-### Prerequisites
-
-  * A Linux server (Raspberry Pi OS recommended) with Python 3.9+ and Git.
-  * A Meshtastic device (e.g., Heltec ESP32) connected via USB.
-  * A web server with PHP support (Apache2 or Nginx + PHP-FPM).
-  * PHP SQLite support (`php-sqlite3` on Debian/Ubuntu) for the admin panel database access.
-  * An email account for the gateway (a Gmail account with a 16-digit App Password is recommended).
-
-### Step 1: Install Backend Services
-
-1.  **Clone the repository and move it to the recommended directory:**
-    ```bash
-    git clone <your-repository-url> ~/guardian-bridge
-    sudo mv ~/guardian-bridge /opt/GuardianBridge
-    ```
-2.  **Create data directories and set ownership:**
-    ```bash
-    sudo mkdir -p /opt/GuardianBridge/data
-    sudo chown -R pi:pi /opt/GuardianBridge 
-    cd /opt/GuardianBridge
-    ```
-    *Replace `pi:pi` with your user and group if different.*
-3.  **Install Python dependencies:**
-    ```bash
-    pip3 install -r requirements.txt
-    ```
-    *The `requirements.txt` file is included in the repository root and lists all Python dependencies.*
-4.  **Use a virtual environment (recommended; all services, cron jobs and scripts below run from `/opt/GuardianBridge/.venv`):**
-    ```bash
-    python3 -m venv .venv
-    source .venv/bin/activate
-    pip install -r requirements.txt
-    ```
-
-### Step 2: Install Web Admin Panel
-
-1.  **Install a web server if you don't have one:**
-    ```bash
-    sudo apt-get update
-    sudo apt-get install apache2 php libapache2-mod-php php-sqlite3 -y
-    ```
-    *If you use Nginx, install `php-fpm` and `php-sqlite3` instead.*
-2.  **Place the web panel files in the web root:**
-    ```bash
-    sudo cp /opt/GuardianBridge/www/map.php /var/www/html/map.php
-    sudo cp /opt/GuardianBridge/www/mop.php /var/www/html/mop.php
-    sudo cp /opt/GuardianBridge/www/db.php /var/www/html/db.php
-    sudo cp -r /opt/GuardianBridge/www/map-items /var/www/html/map-items
-    ```
-    *`map.php` and `mop.php` both require `db.php` and `/map-items/*` to exist in the same web root. If desired, make MAP the default page with `sudo ln -sf /var/www/html/map.php /var/www/html/index.php`.*
-3.  **Set crucial file permissions for dispatcher + web server:** This is the most critical step. The dispatcher service user and web server user (`www-data`) must share write access.
-    ```bash
-    sudo usermod -a -G www-data pi
-    sudo chown -R pi:www-data /opt/GuardianBridge
-    sudo find /opt/GuardianBridge -type d -exec chmod 775 {} \;
-    sudo find /opt/GuardianBridge -type f -exec chmod 664 {} \;
-    sudo chmod 2770 /opt/GuardianBridge/data
-    ```
-    *`data/` holds the database with members' contact details: `2770` keeps other local accounts out. The web server group also needs write access to `/opt/GuardianBridge` itself, because MAP saves `.env` by writing a new file and swapping it in.*
-    *Replace `pi` with the same Linux user that will run `guardianbridge.service` (`[Service] User=` in Step 4). Mixing writers (for example `root` + service user) can cause `sqlite3.OperationalError: attempt to write a readonly database`.*
-    **A system reboot or logging out and back in** is required for the group change to take effect.
-4.  **SQLite database files:** The admin panel reads `data/guardianbridge.db`. Ensure the web server can read this file and the WAL/SHM sidecar files (`guardianbridge.db-wal`, `guardianbridge.db-shm`) created at runtime. Do not run weather/email cron jobs as `root`; mixed DB writers can trigger `sqlite3.OperationalError: attempt to write a readonly database`.
-5.  **Recommended file permissions (after first run creates the DB):**
-    ```bash
-    sudo chown pi:www-data /opt/GuardianBridge/.env /opt/GuardianBridge/data/guardianbridge.db
-    sudo chmod 660 /opt/GuardianBridge/.env
-    sudo chmod 664 /opt/GuardianBridge/data/guardianbridge.db
-    ```
-    *Replace `pi` with your user if different. The Settings tab requires the web server group to read/write `.env`.*
-
-### Step 3: Configure the System
-
-1.  **Create the `.env` file from the template:** `cp .env.example .env`
-2.  **Edit the `.env` file** (`nano .env`) with your specific details (GPS coordinates, email credentials, etc.). You can also edit this later from the Admin Panel's "Settings" tab.
-    *Outgoing email now uses SMTP settings (`SMTP_SERVER`, `SMTP_PORT`) and incoming email uses IMAP (`IMAP_SERVER`, `IMAP_PORT`).*
-3.  **Set a secure Admin Password:**
-      * Generate a password hash (example): `php -r "echo password_hash('YourNewPassword', PASSWORD_DEFAULT) . PHP_EOL;"`
-      * In `.env`, set `ADMIN_USERNAME` and `ADMIN_PASSWORD_HASH` to your desired values.
-      * Restart the dispatcher service after updating `.env`.
-4.  **SQLite database initialization:** On first run, `guardianbridge.db` is created automatically if it does not exist.
-5.  **Optional rate limiting settings (in `.env`):**
-    * `COMMAND_BURST_LIMIT` and `COMMAND_BURST_WINDOW_SECONDS` control command bursts per sender.
-    * `COMMAND_COOLDOWN_SECONDS` sets the minimum delay between accepted commands from the same sender (`0` disables cooldown).
-    * `MIN_SEND_INTERVAL_SECONDS` sets minimum spacing between outbound mesh sends (lower = faster, higher = safer under heavy RF congestion).
-    * `EMAIL_RATE_LIMIT_MAX` and `EMAIL_RATE_LIMIT_WINDOW_SECONDS` control inbound email bursts per sender.
-    * Set a limit to `0` to disable that limiter.
-    * `COMMAND_RECEIPT_TTL_HOURS` controls how long command receipts are retained for duplicate suppression.
-6.  **Optional server identity settings (in `.env`):**
-    * `SERVER_NAME` sets the name returned by the `hello`/`hi` mesh command.
-    * `SERVER_VERSION` sets the version string returned by the `hello`/`hi` mesh command.
-7.  **Temporary group expiry setting (in `.env`):**
-    * `TEMP_GROUP_TTL_DAYS` controls how long temporary groups persist after last activity (`tagin`, `tagout`, or send). Default is `14`.
-8.  **Audit retention settings (in `.env`):**
-    * `AUDIT_RETENTION_DAYS` deletes audit rows older than this many days (`0` disables age pruning; default `90`).
-    * `AUDIT_MAX_ROWS` caps the number of retained audit rows and prunes oldest entries when exceeded (`0` disables count pruning; default `50000`).
-
-### Step 4: Enable and Start Services
-
-1.  **Create and enable the dispatcher service.** Create the file `sudo nano /etc/systemd/system/guardianbridge.service` with the following content:
-    ```bash
-    [Unit]
-    Description=Meshtastic Dispatcher Service
-    After=network.target
-    
-    [Service]
-    Type=simple
-    User=pi
-    Group=pi
-    WorkingDirectory=/opt/GuardianBridge
-    ExecStart=/opt/GuardianBridge/.venv/bin/python /opt/GuardianBridge/meshtastic_dispatcher.py
-    UMask=0002
-    Restart=always
-    RestartSec=5
-    
-    [Install]
-    WantedBy=multi-user.target
-    ```
-    Then add the reliability and watchdog settings (always restart, never give up while the radio is unplugged, restart if the dispatcher hangs):
-    ```bash
-    sudo mkdir -p /etc/systemd/system/guardianbridge.service.d
-    sudo cp /opt/GuardianBridge/scripts/systemd/guardianbridge-reliability.conf /etc/systemd/system/guardianbridge.service.d/10-reliability.conf
-    sudo cp /opt/GuardianBridge/scripts/systemd/guardianbridge-watchdog.conf /etc/systemd/system/guardianbridge.service.d/30-watchdog.conf
-    ```
-2.  **Enable and start the service:**
-    ```bash
-    sudo systemctl daemon-reload
-    sudo systemctl enable guardianbridge.service
-    sudo systemctl start guardianbridge.service
-    ```
-3.  **Set up Cron Jobs** for periodic tasks in the same user as the dispatcher service (`User=` in the unit above):
-    ```bash
-    SERVICE_USER="$(systemctl show guardianbridge.service -p User --value)"
-    sudo -u "$SERVICE_USER" crontab -e
-    
-    # Fetch weather data every 5 minutes
-    */5 * * * * umask 0002; /opt/GuardianBridge/.venv/bin/python /opt/GuardianBridge/weather_fetcher.py >> /opt/GuardianBridge/data/cron.log 2>&1
-    
-    # Process incoming and outgoing emails every 5 minutes
-    */5 * * * * umask 0002; /opt/GuardianBridge/.venv/bin/python /opt/GuardianBridge/email_processor.py >> /opt/GuardianBridge/data/cron.log 2>&1
-    ```
-    *Do not place these two jobs in `root` crontab.*
-4.  **Verify startup:**
-    ```bash
-    sudo journalctl -u guardianbridge.service -f
-    ```
-
-### Step 5: Operations and Monitoring
-
-1.  **Validate auto-restart behavior** to confirm systemd will recover the dispatcher:
-
-    ```bash
-    systemctl show -p Restart,RestartSec guardianbridge.service
-    sudo systemctl kill -s SIGTERM guardianbridge.service
-    systemctl is-active guardianbridge.service
-    ```
-
-2.  **Run the health check** (optionally with auto-restart):
-
-    ```bash
-    /opt/GuardianBridge/.venv/bin/python /opt/GuardianBridge/scripts/healthcheck_guardianbridge.py --max-age-seconds 120
-    /opt/GuardianBridge/.venv/bin/python /opt/GuardianBridge/scripts/healthcheck_guardianbridge.py --max-age-seconds 120 --restart
-    ```
-
-3.  **Schedule backups** for `guardianbridge.db` and `data/`:
-
-    ```bash
-    /opt/GuardianBridge/.venv/bin/python /opt/GuardianBridge/scripts/backup_guardianbridge.py
-    ```
-
-    Example cron (nightly at 02:15):
-
-    ```bash
-    15 2 * * * /opt/GuardianBridge/.venv/bin/python /opt/GuardianBridge/scripts/backup_guardianbridge.py >> /opt/GuardianBridge/data/backup.log 2>&1
-    ls -lh /opt/GuardianBridge/AutoBackUp/guardianbridge_db_*.db | head -n 3
-    ```
-
-4.  **Clear runtime data safely** (for demos, mock resets, or fresh start):
-
-    ```bash
-    SERVICE_USER="$(systemctl show guardianbridge.service -p User --value)"
-    sudo systemctl stop guardianbridge.service
-    sudo -u "$SERVICE_USER" /opt/GuardianBridge/scripts/clear_all_data.sh --dry-run
-    sudo -u "$SERVICE_USER" /opt/GuardianBridge/scripts/clear_all_data.sh --yes
-    sudo systemctl start guardianbridge.service
-    ```
-
-    Optional (skip backup):
-    ```bash
-    sudo -u "$SERVICE_USER" /opt/GuardianBridge/scripts/clear_all_data.sh --no-backup --yes
-    ```
-
-    *Do not run the clear script as `root` unless you immediately repair ownership afterwards.*
-
-5.  **Run release preflight** (recommended gate before production deploy):
-
-    ```bash
-    /opt/GuardianBridge/.venv/bin/python /opt/GuardianBridge/scripts/pre_release_preflight.py
-    ```
-
-    Notes:
-    - Exit code `0`: ready (or warnings allowed with `--warnings-ok`)
-    - Exit code `1`: warnings present
-    - Exit code `2`: hard failure
-
-6.  **Build a release artifact** (code snapshot + checksum + manifest):
-
-    ```bash
-    /opt/GuardianBridge/.venv/bin/python /opt/GuardianBridge/scripts/build_release_artifact.py
-    ls -lh /opt/GuardianBridge/releases/
-    ```
-
-7.  **One-command rollback** (restore latest DB backup and restart service):
-
-    ```bash
-    /opt/GuardianBridge/.venv/bin/python /opt/GuardianBridge/scripts/rollback_guardianbridge.py --yes
-    ```
-
-    Optional:
-    ```bash
-    /opt/GuardianBridge/.venv/bin/python /opt/GuardianBridge/scripts/rollback_guardianbridge.py --list-backups
-    /opt/GuardianBridge/.venv/bin/python /opt/GuardianBridge/scripts/rollback_guardianbridge.py --backup-file /opt/GuardianBridge/AutoBackUp/guardianbridge_db_YYYYMMDD_HHMMSS.db --yes
-    ```
-
-### Post-Install Validation Checklist (Recommended)
-
-After initial install (or after any user/permission changes), run:
-
-```bash
-SERVICE_USER="$(systemctl show guardianbridge.service -p User --value)"
-sudo -u "$SERVICE_USER" crontab -l
-sudo crontab -l | egrep 'weather_fetcher|email_processor' || true
-sudo journalctl -u guardianbridge.service --since "-30 min" | grep -i "attempt to write a readonly database" || true
-```
-
-Then sign in to both panels and check the health lights are green (grey for parts you do not use):
-
-<img src="Docs/Images/v1.6/close-map-login.png" alt="MAP sign-in" width="320"> <img src="Docs/Images/v1.6/close-mop-login.png" alt="MOP sign-in" width="320">
-
-![Health lights](Docs/Images/v1.6/close-lights.png)
-*All green: dispatcher, radio, mesh, internet, NOAA receiver, email, weather and backups.*
-
-### Optional: Run Tests
-
-The tests need no radio. Run them with the project's own Python, from `/opt/GuardianBridge`:
-```bash
-cd /opt/GuardianBridge && .venv/bin/python -m unittest discover -v
-```
-`tests/test_real_meshtastic_api.py` also checks the code against the installed meshtastic library, so run the tests after upgrading it.
-
-## 7\. User & Admin Guides
-
-### End-User Guide (Commands Sent from a Radio)
-
-Every command below is sent as a **direct message to the gateway node** (in the Meshtastic app, open the gateway in the node list and message it). Messages on the shared channel are not commands.
+Every command below is sent as a **direct message to the gateway node** (in the Meshtastic app, open the gateway in the node list and message it). Ordinary commands require a DM. Public-channel SOS recognition is optional and disabled by default (`PUBLIC_CHANNEL_SOS_ENABLED`).
 
 **How commands are read**
 
 * Upper or lower case does not matter: `SOS`, `sos` and `Sos` are the same.
-* The command word can be followed by `/`, `,` or a space: `name/Alice`, `name,Alice` and `name Alice` all work. Commands with several parts use `/` or `,` between the parts (`phone/1/555-0101` or `phone,1,555-0101`). Spaces after a separator are fine.
+* For numbered SOS replies use a space, as in `ACK 42`. Many other command words can be followed by `/`, `,` or a space: `name/Alice`, `name,Alice` and `name Alice` all work. Commands with several parts use `/` or `,` between the parts (`phone/1/555-0101` or `phone,1,555-0101`). Spaces after a separator are fine.
 * Replies from the gateway start with the bot prefix. Commands that only change a setting (`name`, `unsubscribe`, `alerts`/`weather`/`forecasts on|off`, a sent `email` or `tagsend`) **give no reply when they work**: send `status` to check. A reply only comes if something was wrong.
 * A message that is not a command gets no reply, unless you are in group mode (`tagin`) or stock mode (`stock`); see below.
 * Send one command at a time: a second command within 1 second, or more than 8 in 30 seconds, is ignored (`COMMAND_COOLDOWN_SECONDS`, `COMMAND_BURST_LIMIT`, `COMMAND_BURST_WINDOW_SECONDS`). **SOS, CLEAR, ACK, RESPONDING and OK/Y/YES are never limited.**
 * *Admin only* means the sender must have the `ADMIN` tag (MAP > Users). Anyone else gets "Access Denied."
-* Times below are the defaults; each can be changed in MAP > Settings.
+* Times below are defaults. Check the deployed settings before assuming local intervals.
 
-#### Emergency (SOS)
+##### Emergency (SOS)
 
 | Command | Example | What it does and how to use it |
 | :--- | :--- | :--- |
-| `SOS [message]` | `SOS tree on the house, need help getting out` | General emergency. Everything after `SOS` is your message (`SOS: fire` and `sos fire` work too). It goes to the responders tagged `SOS` with your name, phone, address and last known position with a map link. The gateway also asks your radio for a fresh position and passes it on when it arrives. You get a confirmation, then a message each time a responder acknowledges or is on the way. If nobody tagged for that type has been heard recently, it goes to all SOS responders and admins; if nobody at all can be reached, to the whole network. Sending `SOS` again while yours is active **updates** it: your new message goes to the responders, and it counts as a check-in. |
+| `SOS [message]` | `SOS tree on the house, need help getting out` | General emergency. Everything after `SOS` is your message (`SOS: fire` and `sos fire` work too). It goes to the responders tagged `SOS` with your name, phone, address and last known position with a map link. The gateway also asks your radio for a fresh position and passes it on when it arrives. You get a confirmation, then a message each time a responder acknowledges or is on the way. If nobody tagged for that type has been heard recently, it goes to all SOS responders and admins; if nobody at all can be reached, to alert subscribers. Sending `SOS` again while yours is active **updates** it: your new message goes to the responders, and it counts as a check-in. |
 | `SOSM [message]` | `SOSM fell on the stairs, ankle hurt` | Medical emergency: as `SOS`, sent to responders tagged `SOSM`. |
 | `SOSF [message]` | `SOSF smoke from the shed` | Fire: as `SOS`, sent to responders tagged `SOSF`. |
 | `SOSP [message]` | `SOSP someone trying car doors on Elm St` | Police / security: as `SOS`, sent to responders tagged `SOSP`. |
 | `CLEAR`, `CANCEL` or `SAFE` | `SAFE` | Ends **your** active SOS when you are safe. Responders are told to stand down. If you have no active SOS: "You have no active alert to clear." |
-| `Y`, `YES` or `OK` | `Y` | Check-in answer. While your SOS is active and you have sent nothing for 5 minutes, the gateway asks "[CHECK-IN] Are you OK? Please reply Y if you are." After 3 unanswered check-ins, responders are told you are **UNRESPONSIVE**. Any reply (or a new SOS message) resets this. Outside an SOS, `OK` answers a welfare check (see below). |
-| `ACK [n]` | `ACK` or `ACK 2` | For responders: "I have seen this SOS." It is logged, and the person in trouble is told you acknowledged. If several SOS are active, the gateway replies with a numbered list: answer `ACK 2` for the second one. If nobody acknowledges or responds within 5 minutes, the SOS is sent to the whole network. |
+| `Y`, `YES` or `OK` | `Y` | Check-in answer. While your SOS is active and you have sent nothing for 5 minutes, the gateway asks "[CHECK-IN] Are you OK? Please reply Y if you are." After 3 unanswered check-ins, responders are told you are **UNRESPONSIVE**. A check-in answer (or a new SOS message) resets this. Outside an SOS, `OK` answers a welfare check (see below). |
+| `ACK [n]` | `ACK` or `ACK 2` | For responders: "I have seen this SOS." It is logged, and the person in trouble is told you acknowledged. If several SOS are active, the gateway replies with a numbered list: answer `ACK 2` for incident #2. IDs stay fixed when other incidents close. An expired ID is rejected. If nobody acknowledges or responds within 5 minutes, the alert widens to alert subscribers. |
 | `RESPONDING [n]` | `RESPONDING` or `RESPONDING 2` | For responders: "I am on my way." The person in trouble and the other responders are told. With several active SOS, use the number from the list, as for `ACK`. |
-| `active` or `alertstatus` | `active` | Lists every active SOS: type, who sent it and who is responding. "No active SOS alerts at this time." if none. |
-| `SOS TEST` | `SOS TEST` (also `SOSM TEST`, `SOS DRILL`) | **Anyone:** tests your link. The gateway answers "SOS test OK: the gateway heard you" and how many responders a real SOS of that type would reach. Nobody is alerted. **Admins:** runs a full SOS drill. Every message is marked [TEST]; only responders and admins are messaged (never the public), and no SOS marker appears on the map. End it with `CLEAR` (it ends by itself after 30 minutes); the admin then gets the drill result: who answered, how fast, and who did not. |
+| `active` or `alertstatus` | `active` | Lists active alerts by position, sender and responders. Use the #ID on the original alert or responder menu for replies. "No active SOS alerts at this time." if none. |
+| `SOS TEST` | `SOS TEST` (also `SOSM TEST`, `SOS DRILL`) | **Non-admins with no active SOS:** tests your link. The gateway answers "SOS test OK: the gateway heard you" and how many responders a real SOS of that type would reach. Nobody is alerted. **Admins with no active SOS:** runs a drill marked [TEST]. Check personal notification contacts first. Both panels identify drills. End it with `CLEAR` (it ends by itself after 30 minutes); the admin then gets the drill result: who answered, how fast, and who did not. |
 
-#### Welfare check (after a disaster)
+##### Welfare check (after a disaster)
 
 | Command | Example | What it does and how to use it |
 | :--- | :--- | :--- |
 | `OK`, `Y` or `YES` | `OK` | Your answer to a welfare check ("are you OK?"): you are marked safe. |
-| `HELP` or `HELP ME` | `HELP` | During a welfare check: you are marked as needing help and **an SOS is raised for you**. At any other time, `help` shows the command list. |
+| `HELP` or `HELP ME` | `HELP` | As a participant in an open welfare check, you are marked as needing help and **an SOS is raised for you**. At any other time, `help` shows the command list. |
 | `welfare start [question]` | `welfare start Storm check: are you OK?` | *Admin only.* Asks every subscriber (except you) the question, or "Welfare check: are you OK? Reply OK if you are safe, or HELP if you need help." if you give none. If your question does not mention OK, that instruction is added. People who have not answered after 30 minutes get one reminder. Answers appear in MAP > Welfare. |
-| `welfare status` or `welfare` | `welfare status` | *Admin only.* Counts so far: OK, need help, no answer, with names. With no check open, the result of the last one. |
+| `welfare status` or `welfare` | `welfare status` | *Admin only.* Counts so far include OK, need help, resolved and no answer, with names. With no check open, the result of the last one. |
 | `welfare end` | `welfare end` (also `welfare stop`, `welfare close`) | *Admin only.* Closes the check; admins get the summary by mesh and email. |
 
-#### Joining and your details
+##### Choosing the right incident
+
+Suppose the first line of `active` reads “1. SOS from Ann” and Ann’s alert shows **[#42]**. Send `ACK 42` to acknowledge or `RESPONDING 42` when you are on the way. The **1** is a list position. Use the ID after **#**, even when an earlier incident has closed. With several incidents open, bare `ACK` returns the ID menu. With one open, bare `ACK` acknowledges it immediately. If an ID is rejected, refresh the panel and verify the sender before replying.
+
+A real SOS during a drill closes the drill and starts a separate live incident. Responders must acknowledge the new incident. MAP and MOP bind clearance to the displayed incident ID, so an outdated request cannot clear a replacement alert.
+
+##### Reading the delivery counters
+
+| Readiness field | What it counts |
+|---|---|
+| Waiting | Journaled radio messages awaiting a send attempt |
+| Awaiting ACK | Tracked attempts awaiting destination confirmation |
+| Pending retry | Failed direct messages held for a later contact |
+| Confirmed | Destination radio confirmations since dispatcher startup |
+| Failed attempts / timed out | Send failures or negative reports / elapsed confirmation deadlines |
+| Expired / gave up | Messages dropped for age / attempts that reached the retry limit |
+
+Counts since startup reset on restart. Several attempts can belong to one message. A relay confirmation is provisional. A responder’s `ACK 42` is a separate human action.
+
+Tracked, retryable mesh messages remain in the SQLite journal until confirmation or failure. After 180 seconds without a destination confirmation they enter the retry queue for the next eligible contact. The default minimum retry delay after failure is one minute for priority traffic and five minutes for routine traffic. A lost confirmation can cause duplicate delivery. The readiness panels show current queues and delivery outcomes since dispatcher startup. A deployment can record its activation date by touching `data/deployment.ok` after installation.
+
+Clearing a real SOS during an open welfare check changes that person's HELP response to **HELP RESOLVED** and retains the original response time. The panels and report record when it was resolved and by whom. Clearance is separate from a personal OK. A new HELP can reopen the request. Closed reports retain the responses recorded at closure.
+
+GuardianBridge checks queued mesh alerts and welfare prompts against their original incident before transmission. Clearing an SOS cancels outstanding alerts for that incident. Answering or closing a welfare check cancels outstanding questions and reminders. Messages already handed to the radio cannot be recalled.
+
+##### Joining and your details
 
 | Command | Example | What it does and how to use it |
 | :--- | :--- | :--- |
@@ -537,14 +183,14 @@ Every command below is sent as a **direct message to the gateway node** (in the 
 | `status` | `status` | Shows your name, whether alerts, weather and forecasts are on, and your tags (for example `SOSM` if you are a medical responder). |
 | `unsubscribe` | `unsubscribe` | **Removes you from the gateway entirely**: your name, phones, address, tags and settings are deleted and you get no more messages. To stop only some messages, use `alerts off`, `weather off` or `forecasts off` instead. No reply. |
 
-#### Weather and information
+##### Weather and information
 
 | Command | Example | What it does and how to use it |
 | :--- | :--- | :--- |
 | `wx` | `wx` | The forecast for now (or the next period). |
 | `hello` or `hi` | `hello` | Gateway name and version, local time, current weather and the forecast. |
 | `gateway` or `gw` | `gateway` | Is the gateway working? Radio OK or problem, internet up or down, NOAA weather radio receiver (on, off, no dongle, or "hears no station (antenna?)"), number of weather alerts and active SOS, and the first two alert headlines. If the internet is down it adds that email is queued and SOS and mesh messages still work. |
-| `help` or `?` | `?` | The command list. On slow radio presets (LONG_SLOW and similar) a one-message summary to save airtime. |
+| `help` or `?` | `?` | Use `?` for the command list. Bare `HELP` can raise an SOS during a welfare check. On slow radio presets (LONG_SLOW and similar) a one-message summary to save airtime. |
 | `? more` | `? more` (also `? all`, `? full`) | The full command list on any preset. |
 | `alerts on` / `alerts off` | `alerts off` | Severe weather alerts (from NWS and, without internet, from the NOAA weather radio receiver). Needs `subscribe` first. No reply. |
 | `suppress` | `suppress` | Stops the **repeats** of the weather alerts in effect now, for you only. New alerts still come, and you get one message when a suppressed alert ends. |
@@ -552,7 +198,7 @@ Every command below is sent as a **direct message to the gateway node** (in the 
 | `weather on` / `weather off` | `weather off` | The regular current-weather messages. Needs `subscribe` first. No reply. |
 | `forecasts on` / `forecasts off` | `forecasts on` | The scheduled daily forecasts. Needs `subscribe` first. No reply. |
 
-#### Groups
+##### Groups
 
 | Command | Example | What it does and how to use it |
 | :--- | :--- | :--- |
@@ -563,7 +209,7 @@ Every command below is sent as a **direct message to the gateway node** (in the 
 | `tagopen/<group>` | `tagopen/TEAMUP` | *Admin only.* Reopens a locked temporary group. |
 | `tagkill/<group>` | `tagkill/TEAMUP` | *Admin only.* Deletes a temporary group at once and takes everyone out of it. |
 
-#### Email
+##### Email
 
 | Command | Example | What it does and how to use it |
 | :--- | :--- | :--- |
@@ -571,7 +217,7 @@ Every command below is sent as a **direct message to the gateway node** (in the 
 | `block/<address>` | `block/spam@example.com` | *Admin only.* Emails from this address are no longer passed to the mesh. `block` alone lists the blocked addresses. |
 | `unblock/<address>` | `unblock/spam@example.com` | *Admin only.* Takes an address off the block list. |
 
-#### Community stock (sharing supplies)
+##### Community stock (sharing supplies)
 
 Members offer spare supplies, tools or help, ask for what they need, and reserve and pick up items. Needs `subscribe` first. If an admin has turned community stock off, `stock` gets no reply. Items are referred to by number (`#12`), shown in every list.
 
@@ -598,9 +244,9 @@ Members offer spare supplies, tools or help, ask for what they need, and reserve
 Admins (`ADMIN` tag) can also act on anyone's listing from a radio: `stock remove`, `stock release`, `stock claim` and `stock return` with the item number. Everything is also in MAP > Stock and MOP > Stock.
 
 
-### Authorized User Guide (Using Email Features)
+#### Authorized User Guide (Using Email Features)
 
-#### Sending a Message to a Mesh User (Email Relay)
+##### Sending a Message to a Mesh User (Email Relay)
 
 To send a message from your email account to a specific user on the Meshtastic network, compose a new email and include the user's Node ID or registered name in the subject line.
 
@@ -608,7 +254,7 @@ To send a message from your email account to a specific user on the Meshtastic n
   * **Subject:** `For !a1b2c3d4, Meeting Update`
   * The body of your email will be delivered to the user.
 
-#### Sending a Message to a Tag Group
+##### Sending a Message to a Tag Group
 
 To send a message to a group of users based on their assigned tags, compose a new email with the word `Tag` followed by the tag names in the subject line.
 
@@ -616,7 +262,7 @@ To send a message to a group of users based on their assigned tags, compose a ne
   * **Subject:** `Tag CERT MEDICAL`
   * The body of your email will be delivered to all users with either the `CERT` or `MEDICAL` tag. You will receive an email confirming that your message was relayed.
 
-#### Sending a Network-Wide Broadcast (Admins Only)
+##### Sending a Network-Wide Broadcast (Admins Only)
 
 If you have been granted broadcast permission, you can send a message to all users on the network directly from your email client.
 
@@ -625,11 +271,191 @@ If you have been granted broadcast permission, you can send a message to all use
   * **Alert Broadcast Subject:** `!broadcast` or `broadcast!` (This prepends an audible bell character to the message).
   * The body of your email will be sent to every node. You will receive an email confirming that your broadcast was sent or informing you if you are not authorized.
 
-## 8\. System Architecture
+
+#### Two-Way Email Gateway
+
+  * **Sending (Mesh -\> Email)**: A user sends a DM to the gateway: `email/recipient@domain.com/Subject/Body`. The dispatcher enqueues this task in the SQLite `outgoing_emails` table. The `email_processor.py` cron job picks it up, sends the email, and includes a helpful footer explaining how to reply.
+  * **Receiving (Email -\> Mesh)**: A person sends an email to the gateway's address. The system uses a 4-tier logic to find the recipient:
+    1.  It first checks the subject line for a node ID (e.g., `!a1b2c3d4`) or registered name.
+    2.  If not found, it checks the full "To:" header for a node ID.
+    3.  If not found, it checks the email body for the "sent the following message:" watermark from a previous reply.
+    4.  As a last resort, it scans the entire email body for any node ID.
+        The `email_processor.py` script then intelligently strips the original message from the reply and enqueues a command job in SQLite (`command_jobs`). The dispatcher processes that queue with retry/backoff, leasing, duplicate suppression via receipt IDs, and dead-letter capture for invalid payloads.
+  * **Broadcast (Email -\> Mesh)**: An authorized admin sends an email to the gateway's address with the subject `broadcast`. The system verifies the sender's permissions, prefixes the message with "FM [Admin Name]:", and broadcasts it to the entire network. A confirmation or rejection email is automatically sent back to the sender. If the subject is `!broadcast` or `broadcast!`, an audible bell character is prepended to the message for an alert.
+
+#### Tag-Based Group Messaging
+
+This powerful feature allows for targeted communication to specific groups. Tags (e.g., `CERT`, `MEDICAL`) are assigned to users by an administrator in the web panel. This provides a secure way to manage group membership.
+
+  * **Email to Tag Group**: An authorized user can send a message to all members of one or more groups by sending an email to the gateway address with a subject like `Tag CERT MEDICAL`. The system finds all users who have either the `CERT` or `MEDICAL` tag and relays the email body to them.
+  * **Node to Tag Group (Permanent Tags)**: A user with the "Node Tag Send" permission (granted by an admin) can send a message directly from their device to permanent tag groups using the `tagsend` command.
+  * **Temporary Groups (Open Access)**: Any user can use `tagin/GROUPNAME` to create or join a temporary group channel (for non-reserved names). Messages sent to those temporary groups are allowed without `node_tag_send` permission. Temporary groups are auto-pruned after `TEMP_GROUP_TTL_DAYS` of inactivity (default: 14 days). Admins can manage temporary-group lifecycle with `tagshut`, `tagopen`, and `tagkill`.
+
+*MAP > Chat: the channel, with one-click targets for the admin, operator and responder tag groups (@ADMIN, @OP, @SOS, @SOSF, @SOSM, @SOSP).*
+
+*The user editor (MAP > Users > More...): contact details, address coordinates, tags (here SOSM: a medical responder), SOS notify list, login password and permissions.*
+
+#### Flexible Scheduled Broadcasts
+
+Custom broadcasts are stored in the SQLite `dispatcher_jobs` table, managed by the web panel. The dispatcher checks jobs every minute and evaluates each job's rules (`days`, `start_time`, `stop_time`, `interval_mins`) to see if a broadcast is due. It tracks the `last_sent` timestamp within the database to ensure it respects the specified interval.
+
+*A scheduled broadcast: every Monday, Wednesday and Friday at 6:30 PM.*
+
+#### SOS Emergency Alert System
+
+A comprehensive SOS system allows users to signal for help and administrators to manage the response.
+
+  * **User Commands**: Users trigger alerts by sending `SOS` (general), `SOSP` (police), `SOSF` (fire), or `SOSM` (medical) as a Direct Message to the gateway. To cancel, they send `CLEAR`, `CANCEL`, or `SAFE`.
+  * **Backend Automation**: Upon receiving an SOS, the `meshtastic_dispatcher.py` immediately requests a fresh location update from the user's node. The event is logged in the `sos_log` table inside `guardianbridge.db` (SQLite) for persistent record-keeping. The alert is relayed as a high-priority DM to subscribed users with corresponding "responder" tags, including the sender's name and last known location with a map link.
+  * **Immediate Sender Feedback**: The gateway queues a confirmation for the sender, then follow-up updates as acknowledgers/responders join the incident.
+  * **Multi-Incident Responder Selection**: If multiple alerts are active and a responder sends `ACK` or `RESPONDING` without a number, the gateway returns permanent incident IDs and accepts `ACK <id>` / `RESPONDING <id>` to bind the responder to a specific incident.
+  * **Escalation Safety Nets**: Active check-in logic can escalate incidents to **UNRESPONSIVE** if the sender stops responding, and no-response escalation can rebroadcast alerts if tagged responders do not acknowledge in time.
+  * **Personal Notify Fan-Out**: Each user can define an SOS notify list (emails, node IDs, usernames) that receives their SOS in addition to official responder tags.
+  * **Active Status**: A user's active SOS status is recorded in the `node_status` table inside `guardianbridge.db`, persisting even if the node goes offline.
+  * **Admin Clearance**: Administrators can remotely clear an active SOS using **Clear SOS #ID** or **STAND DOWN #ID**. Confirm the sender and ID. A queued command is only a request. Verify closure on the refreshed incident list. This sends a "STAND DOWN" message to responders and clears the SOS status.
+
+
+*MAP > SOS: the live incident (a medical SOS with its message, and Medic 1 responding), responder coverage per SOS type, and the SOS history with printable reports.*
+
+*MOP during two SOS: the flashing banner (Actions, Mute 5m, Sound, Acknowledge), both senders highlighted in the node list and on the map, and the new SOS card open with the person's details. Nobody has acknowledged it after 6 minutes, so the card warns to contact responders directly.*
+
+*The printable SOS incident report: summary, timeline and a review section.*
+
+## 5\. The Admin & Operator Panels
+GuardianBridge ships with two complementary web UIs:
+
+* **Admin Panel (`map.php`)**: The full administrative dashboard for configuration, user management, and system operations.
+* **Mesh Operator Panel (`mop.php`)**: A live, operator-focused console with a compact overlay layout optimized for monitoring incidents, chat, and map activity.
+
+#### Admin Panel (map.php) Functional Guide by Tab
+
+* **Health lights**: A strip under the title on every tab, one light per part of the gateway: Dispatcher, Radio, Mesh (last heard another radio), Internet (UP/DOWN), NOAA Weather Radio, Email, Weather and Backups. Green is fine, amber needs a look, red is a problem, grey is not in use or not known (for example while the dispatcher is stopped). Hover for details; click a light to open the tab that explains it. The lights update with the page and dim if the page stops updating. Below the lights, every weather alert in effect now (NWS and NOAA Weather Radio, the same list members are sent), most severe first, with its end time. **Click an alert** (here, in the Status tab's Weather & Alerts card, or in MOP's status panel) for its full text: severity, urgency and certainty, when it was issued, begins and ends, the area, the National Weather Service's description (what, where, when, impacts) and what to do. A NOAA Weather Radio (SAME) alert only carries the event, area, originating station, county codes and times, so that is what it shows; when the internet is up, NWS lists the same alert with its full text.
+* **Status Tab**: Your main dashboard for monitoring the gateway's health: System Health, Emergency Readiness (internet, NOAA receiver, SOS responders, radio, email, backups and restore test), Weather & Alerts, and the System Metrics and Waiting Queues cards.
+  * **Nodes Tab**: The mesh map and the live node list (the tab shows how many nodes are listed). They refresh from `api_get_nodes.php` with adaptive backoff under failures (base interval from `POLLING_INTERVAL_MS`). Nodes with an active SOS are highlighted with a distinct red icon on the map and in the node list. The map uses mesh GPS coordinates by default, or **address coordinates** when a user has enabled "Use address coordinates for map display" (with automatic fallback if address coords are missing/invalid).
+  * **Chat Tab**: Provides a real-time interface for monitoring and participating in mesh network conversations. It uses event-stream updates first and falls back to interval polling (`CHAT_POLLING_INTERVAL_MS`) when needed. You can broadcast messages to the main channel or send Direct Messages (DMs) to a specific user. Filters allow you to selectively show or hide Direct Messages and system-generated server messages. Clicking a user's Node ID opens a dedicated DM chat modal for private conversations.
+  * **SOS Tab**: Everything for an emergency in one place. A red count on the tab shows active SOS. The live incident list (radios sending or responding, with STAND DOWN, Map It and an admin clear button) refreshes while the tab is open; responder coverage per SOS type; SOS history (latest 10) with printable reports and "Delete closed records" (active SOS kept, backup first); links to the SOS settings. Clicking the red alert banner opens this tab.
+  * **Actions Tab**: Allows you to perform manual tasks like forcing an immediate weather fetch or email processing cycle. You can view and clear the outgoing email queue, inspect/export the outgoing email quarantine, view the failed direct message queue, and manage command dead-letters (requeue or delete rows). The Actions tab also shows a recent audit activity feed with JSON/CSV export controls.
+  * **Broadcasts Tab**: A powerful interface for managing custom, automated messages. You can create recurring jobs (e.g., a "Good Morning" message every weekday) or one-time announcements for a specific date and time range.
+  * **Users Tab**: Provides full control over subscribers. You can edit user names, full names, phone numbers, email, addresses, notes, emergency point-of-contact/next-of-kin details, and SOS notify lists. You can also set **address latitude/longitude** and enable **"Use address coordinates for map display"** for that user. Subscriptions (alerts, weather, forecast) and advanced permissions (email send/receive/broadcast, node tag send) are managed here. You can manage assigned tags and set a "blocked" status to ignore all commands from a specific user. The tab displays both the assigned role and the live reported role from the node's radio, highlighting discrepancies.
+  * **Settings Tab**: Allows for easy editing of the system's core configuration file (`.env`) and provides SQLite maintenance actions (integrity check, WAL checkpoint, audit prune, backup, restore, vacuum). Backup/Restore/VACUUM are queued and executed by the dispatcher through SQLite command jobs (no web-side `systemctl` control required). This is where you can change GPS coordinates, email credentials, broadcast intervals, rate limits, weather data staleness (e.g., `WEATHER_DATA_MAX_AGE_MINUTES`), temporary group inactivity TTL (`TEMP_GROUP_TTL_DAYS`), outgoing email quarantine retention, and audit retention controls (`AUDIT_RETENTION_DAYS`, `AUDIT_MAX_ROWS`). **Remember to restart the dispatcher service after saving `.env` changes.**
+  * **Welfare Tab**: Start/end welfare checks and print their report; print the Join Kit and the paper roster.
+  * **Stock Tab**: Community stock, live (refreshes every 30 s): offers, reservations, borrowed items (overdue highlighted), open requests and activity history, with search, filters and operator actions (mark picked up, cancel reservation, mark returned, not returned, remove). MOP has the same view (Stock button) and a summary in its status panel.
+  * **Help/About Tab**: Contains this detailed system documentation and version information.
+
+
+*The health lights and the active weather alerts, at the top of every MAP tab.*
+
+*Click an alert for the full National Weather Service text: severity, urgency, certainty, times, area, details and what to do.*
+
+*MAP > Users: members whose contact details responders would need are missing, with Ask to send them one message listing what to send.*
+
+*MAP > Radio: the gateway radio, its firmware, names and position, and the settings backups.*
+
+*MAP > Settings: the dispatcher service. Restart is held back while an SOS is active.*
+
+*MAP > Settings: database maintenance, restore source and the automatic backup interval.*
+
+#### Mesh Operator Panel (mop.php) Overview
+
+* **Operator Login**: Uses subscriber accounts that have a password hash set. After login, the operator console is optimized for live monitoring and incident response.
+* **Weather radio**: The operator bar has the same Weather radio button as MAP (live audio of the NOAA station; see NOAA Weather Radio above).
+* **Map + Node List**: A live map and compact node list update on the polling interval. The map respects the same coordinate rules as the admin panel: mesh GPS by default, address coords when enabled (with fallback).
+* **System Health Overlay**: A fixed panel on the lower-right shows dispatcher/radio status, latest exception details, dispatcher alert feed, queue/dead-letter signals, and last weather/email runs, plus current weather and the active weather alerts (click one for its full text).
+* **SOS Banner & Audio**: A flashing SOS banner appears at the top for unacknowledged alerts, with actions to open the Actions panel, mute audio for 5 minutes, toggle sound, and acknowledge. Optional SOS audio beeps continue until muted/acknowledged.
+* **Persistent SOS Popup**: A right-side card appears when an SOS is received, showing the SOS message and full person details (one card per SOS; + / - opens or folds it). It sits above the System Health panel, or over it when the screen is too short, so every card's title row stays on screen. It stays visible until the operator closes it. A **Map** button centers the map on the preferred coordinates for that node.
+* **Chat & DMs**: The chat modal supports filtering (DMs and server messages) and uses event-stream updates with automatic polling fallback. Operators can send channel messages, DMs, and bell alerts, and open a dedicated DM chat by clicking a user.
+* **User Info Popup**: Clicking a username in chat reveals a detailed profile, including mesh coordinates (if available) and address coordinates (if configured).
+* **Actions, Broadcasts, Users Modals**: MOP includes the same operational tools as the admin panel (manual actions, queues/quarantine, SOS incident command, broadcast scheduling, and subscriber management). The Actions modal includes the same recent audit activity feed plus JSON/CSV export; operators without admin-level privileges see a role-scoped view. Address coordinates and the "Use address coordinates for map display" toggle are available in the user editor.
+
+
+
+*Both panels work on a phone: MOP during an SOS (left) and the MAP Status tab (right).*
+
+## 6\. Installation & Setup
+
+This section summarizes the installation and links to the complete deployment procedure.
+
+### Prerequisites
+
+  * A Linux server with Git and Python compatible with the pinned environment. This installation uses Python 3.11.
+  * A Meshtastic device (e.g., Heltec ESP32) connected via USB.
+  * A web server with PHP support (Apache2 or Nginx + PHP-FPM).
+  * PHP SQLite support (`php-sqlite3` on Debian/Ubuntu) for the admin panel database access.
+  * For email relay, an email account for the gateway (a Gmail account with a 16-digit App Password is recommended).
+
+### Installation sequence
+
+Follow the [deployment guide](Docs/Guide%20to%20Deploying%20GuardianBridge.md) for the complete procedure, including the systemd unit, PHP sessions, permissions, scheduled jobs and optional NOAA receiver. Use the following checklist to review a new installation.
+
+1. Install the source under `/opt/GuardianBridge`, create a dedicated service account and build the pinned `.venv`. Use the same interpreter for the dispatcher and scheduled helpers.
+2. Create `.env` from `.env.example` only for a new installation. Set the administrator username and password hash, location and optional email settings.
+3. Install the contents of `www/` in the configured document root. Include `db.php`, `gb_session.php`, `gb_login_guard.php`, both panel entry points and the complete `map-items/` tree. Keep the database, backups and credentials outside the web root.
+4. Start the dispatcher, install the jobs in `scripts/crontab.meshweather` for the service account, and check both panels. The dispatcher initializes SQLite automatically.
+
+5.  **Optional rate limiting settings (in `.env`):**
+    * `COMMAND_BURST_LIMIT` and `COMMAND_BURST_WINDOW_SECONDS` control command bursts per sender.
+    * `COMMAND_COOLDOWN_SECONDS` sets the minimum delay between accepted commands from the same sender (`0` disables cooldown).
+    * `MIN_SEND_INTERVAL_SECONDS` sets minimum spacing between outbound mesh sends (lower = faster, higher = safer under heavy RF congestion).
+    * `EMAIL_RATE_LIMIT_MAX` and `EMAIL_RATE_LIMIT_WINDOW_SECONDS` control inbound email bursts per sender.
+    * Set a limit to `0` to disable that limiter.
+    * `COMMAND_RECEIPT_TTL_HOURS` controls how long command receipts are retained for duplicate suppression.
+6.  **Optional server identity settings (in `.env`):**
+    * `SERVER_NAME` sets the name returned by the `hello`/`hi` mesh command.
+    * `SERVER_VERSION` sets the version string returned by the `hello`/`hi` mesh command.
+7.  **Temporary group expiry setting (in `.env`):**
+    * `TEMP_GROUP_TTL_DAYS` controls how long temporary groups persist after last activity (`tagin`, `tagout`, or send). Default is `14`.
+8.  **Audit retention settings (in `.env`):**
+    * `AUDIT_RETENTION_DAYS` deletes audit rows older than this many days (`0` disables age pruning; default `90`).
+    * `AUDIT_MAX_ROWS` caps the number of retained audit rows and prunes oldest entries when exceeded (`0` disables count pruning; default `50000`).
+
+### Maintenance and release checks
+
+Before planned maintenance, verify the SOS and welfare lists are clear and that radio, retry, email and command queues have drained. Check that a firmware update is not running. Use the actual web root below. This gateway uses `/var/www`.
+
+```bash
+cd /opt/GuardianBridge
+systemctl status guardianbridge.service --no-pager
+.venv/bin/python scripts/healthcheck_guardianbridge.py
+.venv/bin/python scripts/pre_release_preflight.py --web-root /var/www
+```
+
+Preflight returns 0 for a pass, 1 for warnings and 2 for a failure. Examine warnings before proceeding. A passing preflight alone does not establish that the queues are empty.
+
+**Release package.** Run `.venv/bin/python scripts/build_release_artifact.py` from the project root. The archive in `releases/` includes source and documentation. Its checksum covers the archive. The manifest’s `file_sha256` maps relative paths to the SHA-256 hashes of the archived files. Keep a separate verified database backup and copies of the configuration.
+
+**Recovery.** The [rebuild guide](Docs/REBUILD.md) covers replacement hardware. For database-only recovery, review [runbook section 8](Docs/OPERATOR_RUNBOOK.md). The rollback helper restores SQLite and can manage the dispatcher. It does not restore application code, web assets, credentials or radio settings.
+
+**Upgrades.** The December 15 update adds three nullable columns and a deadline index. Back up first, then update the dispatcher and panel files together. Refresh open tabs after deployment. See the [upgrade checklist](Docs/Guide%20to%20Deploying%20GuardianBridge.md) for the activation marker and migration checks.
+
+### Post-Install Validation Checklist (Recommended)
+
+After initial install (or after any user/permission changes), run:
+
+```bash
+SERVICE_USER="$(systemctl show guardianbridge.service -p User --value)"
+sudo -u "$SERVICE_USER" crontab -l
+sudo crontab -l | egrep 'weather_fetcher|email_processor' || true
+sudo journalctl -u guardianbridge.service --since "-30 min" | grep -i "attempt to write a readonly database" || true
+```
+
+Then sign in to both panels and check the health lights are green (grey for parts you do not use):
+
+
+*All green: dispatcher, radio, mesh, internet, NOAA receiver, email, weather and backups.*
+
+### Optional: Run Tests
+
+The tests need no radio. Run them in an isolated working copy with the project’s dependencies. Some tests bind temporary local sockets. PHP with SQLite and Node.js enable the panel checks.
+```bash
+.venv/bin/python -m unittest discover -s tests -v
+```
+`tests/test_real_meshtastic_api.py` also checks the code against the installed meshtastic library, so run the tests after upgrading it.
+
+## 7\. System Architecture
 
 The system's stability comes from its modular design, where tasks are separated into distinct, independent scripts. SQLite is the primary state and queue backbone, which helps isolate faults in one subsystem (like email fetching) from crashing another.
 
-For a developer-focused module map and data flow notes, see `Docs/ARCHITECTURE.md`.
+For a developer-focused module map and data flow notes, see [the architecture guide](Docs/ARCHITECTURE.md).
 
   * **`meshtastic_dispatcher.py`**: The core service that runs persistently. It listens for commands from users, sends messages, manages all scheduled broadcasts (weather, alerts, custom), and processes queued command jobs from SQLite (`command_jobs`) with retries/leases. It also handles SOS alerts, requests location updates, and retries failed direct messages from a queue.
   * **`weather_fetcher.py`**: A cron job that fetches data from the NWS API (current conditions, forecasts, alerts) and saves it to JSON files in the `data/` directory for the dispatcher to read and display.
@@ -640,7 +466,7 @@ For a developer-focused module map and data flow notes, see `Docs/ARCHITECTURE.m
   * **Mesh Operator Panel (`mop.php`)**: An operator-focused console that consumes the same API endpoints for live map/node data and emphasizes rapid response workflows (SOS banner, persistent SOS popup, compact overlays).
   * **The `data/` Directory**: This folder stores runtime files and state. SQLite (`guardianbridge.db`) is the primary queue/state store.
 
-## 9\. File Structure
+## 8\. File Structure
 
 All files are located within the `/opt/GuardianBridge/` directory.
 
@@ -659,6 +485,9 @@ All files are located within the `/opt/GuardianBridge/` directory.
 |-- .env                      # User-specific secrets and settings
 |-- www/                      # Web UI and API endpoints
 |   |-- map.php               # Admin Panel
+|   |-- db.php                # Shared database and readiness helpers
+|   |-- gb_session.php        # Panel session handling
+|   |-- gb_login_guard.php    # Sign-in controls
 |   |-- mop.php               # Mesh Operator Panel (MOP)
 |   `-- map-items/            # API endpoints, JS/CSS assets, map tiles
 `-- data/                     # Directory for all runtime data
@@ -670,123 +499,109 @@ All files are located within the `/opt/GuardianBridge/` directory.
     |-- same_alerts.json      # Alerts decoded from NOAA Weather Radio
     |-- same_receiver_status.json # Receiver state, station, mode and last channel scan
     |-- dispatcher_state.json # Stores last-sent times for scheduled broadcasts
-    |-- dispatcher_status.json# Health status for the web panel
+    |-- deployment.ok         # Optional installation timestamp marker
+    |-- external_backup.ok    # Last successful configured external DB copy
+    |-- restore_drill.json    # Latest restore test and last successful test
+    |-- dispatcher_status.json # Health status for the web panel
     `-- *.lastrun             # Files indicating cron jobs ran
 ```
-## 10\. Troubleshooting
+## 9\. Troubleshooting
 
-  * **Gateway is not responding**: Check the service status with `sudo systemctl status guardianbridge.service`. Look at the logs with `journalctl -u guardianbridge.service -f` for errors. Ensure the Meshtastic device is powered and connected.
-  * **Weather is not updating**: Run `sudo -u <service user> /opt/GuardianBridge/.venv/bin/python /opt/GuardianBridge/weather_fetcher.py` manually and check for errors. Check that the `data/weather_fetcher.lastrun` file has a recent timestamp. Ensure your `LATITUDE` and `LONGITUDE` in the `.env` file are correct.
-  * **Emails are not being sent/received**: Run `sudo -u <service user> /opt/GuardianBridge/.venv/bin/python /opt/GuardianBridge/email_processor.py` manually. Check for authentication errors and ensure you are using a correct App Password for Gmail. Check the `data/email_processor.lastrun` file timestamp.
+**DEGRADED** lists the affected functions. Check heartbeat freshness first. If the dispatcher is stale, current queue counts are unknown. A disconnected radio, no recent reception, email failures, internet loss, an unavailable backup drive or a failed restore test each need a different response. Consult [the operator runbook](Docs/OPERATOR_RUNBOOK.md).
+
+**Weather alerts** show source, issue time and expiration. An event can end at a different time from the alert message. Open the alert for details. Missing times display as unknown.
+
+  * **Gateway is not responding** (examples use the service account `meshweather`): Check the service status with `sudo systemctl status guardianbridge.service`. Look at the logs with `journalctl -u guardianbridge.service -f` for errors. Ensure the Meshtastic device is powered and connected.
+  * **Weather is not updating**: Run `sudo -u meshweather /opt/GuardianBridge/.venv/bin/python /opt/GuardianBridge/weather_fetcher.py` manually and check for errors. Check that the `data/weather_fetcher.lastrun` file has a recent timestamp. Ensure your `LATITUDE` and `LONGITUDE` in the `.env` file are correct.
+  * **Emails are not being sent/received**: Run `sudo -u meshweather /opt/GuardianBridge/.venv/bin/python /opt/GuardianBridge/email_processor.py` manually. Check for authentication errors and ensure you are using a correct App Password for Gmail. Check the `data/email_processor.lastrun` file timestamp.
   * **Broadcast email failed**: If you receive a rejection email, check the subscriber record in `guardianbridge.db` (the `subscribers` table) to ensure your email address is listed and the `"emailbroadcast": true` flag is set. You can also verify this in the Admin Panel.
   * **Admin Panel shows "failed to write" or "not readable" errors**: This is almost always a file permissions issue. Ensure the web server user (`www-data`) and dispatcher user both have write access to `/opt/GuardianBridge/data` and `guardianbridge.db`.
-  * **`attempt to write a readonly database` appears in logs**: This is usually ownership or mixed-writer drift after maintenance/reset. Ensure `weather_fetcher.py` and `email_processor.py` run in the dispatcher service user's crontab (not `root`) and repair `data/` ownership:
-    ```bash
-    SERVICE_USER="$(systemctl show guardianbridge.service -p User --value)"
-    sudo systemctl stop guardianbridge.service
-    sudo mkdir -p /opt/GuardianBridge/data/commands
-    sudo chown -R "$SERVICE_USER":www-data /opt/GuardianBridge/data
-    sudo chmod 2770 /opt/GuardianBridge/data /opt/GuardianBridge/data/commands
-    sudo find /opt/GuardianBridge/data -type f -exec chmod 664 {} \;
-    sudo rm -f /opt/GuardianBridge/data/guardianbridge.db-wal /opt/GuardianBridge/data/guardianbridge.db-shm
-    sudo systemctl start guardianbridge.service
-    sudo -u "$SERVICE_USER" crontab -l
-    sudo crontab -l | egrep 'weather_fetcher|email_processor' || true
-    ```
-  * **A user is blocked/unblocked, but it doesn't take effect immediately**: The dispatcher reloads subscribers automatically (about every 30 seconds). If needed, force an immediate apply with `sudo systemctl restart guardianbridge.service`.
+  * **SQLite reports a read-only database.** Check the service account, web group, scheduled jobs and write access to the database directory and sidecar files. Follow the permissions section of the deployment guide. Keep the database, WAL and SHM together. Deleting a WAL can discard committed changes.
+
+  * **A user is blocked/unblocked, but it doesn't take effect immediately**: The dispatcher reloads subscribers automatically (about every 30 seconds). Allow a reload cycle before considering maintenance.
   * **Settings changed in panel but not taking effect**: You must restart the main dispatcher service after saving changes to the `.env` file: `sudo systemctl restart guardianbridge.service`. NOAA Weather Radio receiver settings (station Auto/Manual, frequency) are the exception: they apply within about 10 seconds without a restart.
   * **SOS alert not clearing or not being received by responders**: Verify the node's `sos` status in the `node_status` table and the SOS entries in the `sos_log` table inside `guardianbridge.db`. Ensure responders have the correct tags assigned in the `subscribers` table. Check dispatcher logs for errors during SOS processing or message sending. If an admin clear command was used, verify it was queued and processed in SQLite `command_jobs`.
 
 
 **What the panels show when the internet is down**: the Internet and Email lights turn red, the readiness card says since when and that SOS and the mesh still work (email waits in the queue), and the NOAA receiver keeps alerts coming in by radio.
 
-![Lights with internet down](Docs/Images/v1.6/close-lights-internetdown.png)
 *Internet DOWN and Email Failing; everything that does not need the internet stays green.*
 
-![Readiness card with internet down](Docs/Images/v1.6/close-readiness-internetdown.png)
 *The readiness card while the internet is down.*
 
-## 11\. Project Roadmap
+### Network performance and delivery
+
+Compare the waiting queue with messages awaiting acknowledgment. A growing waiting queue can indicate a burst of traffic. When receipts alone accumulate, check last-heard times and radio reception. Long texts use multiple packets. Keep routine broadcasts short and allow time for confirmation on slow presets. The dispatcher estimates airtime independently of the 180-second delivery timeout.
+
+## 10\. Project Roadmap
 
 This project is in active development. Future enhancements being considered include:
 
   * **Canned Status Messages**: Implementing quick commands for users to broadcast their status (e.g., "I'm OK," "Need Assistance," "Have Supplies") for rapid community check-ins during an emergency.
 
-## 12\. Appendix: Screenshots
+## 11\. Appendix: Screenshots
 
-Screenshots of v1.6 "Vigil" taken from a demo gateway: every member, node ID, phone number and message is made up, and positions are masked (the map shows no real place).
+These v1.6 “Vigil” screenshots predate the December 15 changes to incident labels and readiness counters. They show a demo gateway: every member, node ID, phone number and message is made up, and positions are masked (the map shows no real place).
 
 ### MAP (Admin Panel)
 
 #### Status
 
-![MAP Status](Docs/Images/v1.6/map-status.png)
 
 Health lights for every part of the gateway, the active weather alerts, System Health, Emergency Readiness (internet, NOAA receiver, responders, radio, email, backups), Weather & Alerts, System Metrics and Waiting Queues.
 
 #### SOS
 
-![MAP SOS](Docs/Images/v1.6/map-sos.png)
 
 SOS Incident Command: the active SOS with who has acknowledged and who is responding, responder coverage per SOS type, and SOS history with printable incident reports.
 
 #### Nodes
 
-![MAP Nodes](Docs/Images/v1.6/map-nodes.png)
 
 The mesh map (with the SOS in red and responders labelled) and the live node list with last contact, signal, hops, role and a Map It button per node.
 
 #### Chat
 
-![MAP Chat](Docs/Images/v1.6/map-chat.png)
 
 Channel traffic in real time; send to the channel, to a tag (@SOSM, @OP, ...) or to one member, with filters for DMs and server messages.
 
 #### Welfare
 
-![MAP Welfare](Docs/Images/v1.6/map-welfare.png)
 
 A welfare check after a disaster: who answered OK, who needs help and who has not answered, with their last known location; plus the paper roster and Join Kit.
 
 #### Users
 
-![MAP Users](Docs/Images/v1.6/map-users.png)
 
 Members with role, phone, tags and last heard; Missing Contact Details lists anyone who still needs a name, phone or address.
 
 #### Stock
 
-![MAP Stock](Docs/Images/v1.6/map-stock.png)
 
 Community stock: offers, reservations, borrowed items and needs that members post with the STOCK command.
 
 #### Broadcasts
 
-![MAP Broadcasts](Docs/Images/v1.6/map-broadcasts.png)
 
 Scheduled broadcasts with their days, interval and time window.
 
 #### Actions
 
-![MAP Actions](Docs/Images/v1.6/map-actions.png)
 
 Manual actions and every queue: outgoing email and its quarantine, queued direct messages, command dead letters, blocked senders and the audit log.
 
 #### Radio
 
-![MAP Radio](Docs/Images/v1.6/map-radio.png)
 
 The gateway radio: node, firmware and one-click update, names and position, backups and channels, then every radio setting by section (the NOAA Weather Radio receiver card is at the bottom).
 
 #### Settings
 
-![MAP Settings](Docs/Images/v1.6/map-settings.png)
 
 Dispatcher restart, database maintenance and backups, admin sign-in, then every gateway setting in plain-language groups.
 
 #### Help/About
 
-![MAP Help/About](Docs/Images/v1.6/map-help.png)
 
 The built-in help: is it working, commands, how SOS is routed, emergency tools, the weather radio and more.
 
@@ -794,29 +609,25 @@ The built-in help: is it working, commands, how SOS is routed, emergency tools, 
 
 #### Operator screen
 
-![MOP Operator screen](Docs/Images/v1.6/mop-home.png)
 
 Map, live nodes with the SOS and its responder at the top, the SOS card, and the status panel (system health, readiness, stock, welfare check, weather).
 
 #### Chat panel
 
-![MOP Chat panel](Docs/Images/v1.6/mop-chat.png)
 
 The same channel traffic and sending as MAP, over the operator screen.
 
 #### Stock panel
 
-![MOP Stock panel](Docs/Images/v1.6/mop-stock.png)
 
 Community stock, with the same actions as MAP.
 
 #### Users panel
 
-![MOP Users panel](Docs/Images/v1.6/mop-users.png)
 
 Members and their details for the operator.
 
-## 13\. License
+## 12\. License
 
 GuardianBridge v1.6 "Vigil". Copyright (C) 2025-2026 Robert Kolbasowski.
 

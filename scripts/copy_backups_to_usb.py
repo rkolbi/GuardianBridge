@@ -223,8 +223,12 @@ def main() -> int:
                 target.unlink(missing_ok=True)
                 print(f"ERROR: copy of {db_backup.name} failed verification on the drive.", file=sys.stderr)
                 return 1
+        elif not verify_sqlite(target):
+            print("ERROR: existing drive copy failed verification.", file=sys.stderr)
+            return 1
         copied.append(target.name)
 
+    db_verified = bool(copied)
     radio = backup_dir / "radio_config_backup.json"
     if radio.exists():
         target = dest / f"radio_config_{stamp}.json"
@@ -247,8 +251,12 @@ def main() -> int:
         print(f"ERROR: could not build the rebuild kit: {e}", file=sys.stderr)
 
     removed = prune(dest, max(1, args.keep_days))
+    if not db_verified:
+        return 1
     (dest / "LATEST.txt").write_text(f"{datetime.now().isoformat()}\n" + "\n".join(copied) + "\n")
     os.chmod(dest / "LATEST.txt", 0o600)
+    if dest == Path(_setting("EXTERNAL_BACKUP_DIR", "/mnt/USB/GuardianBridge-backups")):
+        (Path(_setting("DATA_DIR", BASE_DIR / "data")) / "external_backup.ok").touch()
     print(f"Copied {len(copied)} file(s) to {dest}: {', '.join(copied)}; removed {removed} old file(s).")
     return 0 if db_backup is not None and copied else 1
 

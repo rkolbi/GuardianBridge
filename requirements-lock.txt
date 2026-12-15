@@ -15,7 +15,7 @@ imap-tools==1.11.0
 intelhex==2.3.0
 markdown-it-py==4.3.0
 mdurl==0.1.2
-meshtastic==2.7.3
+meshtastic==2.7.11
 packaging==24.2
 protobuf==6.33.5
 pycparser==3.12

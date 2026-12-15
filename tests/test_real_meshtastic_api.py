@@ -73,7 +73,9 @@ def needs(func, *params):
 needs(MeshInterface.sendData, "data", "destinationId", "portNum", "wantAck", "onResponse",
       "onResponseAckPermitted", "channelIndex")
 needs(MeshInterface.sendText, "text", "destinationId", "wantAck", "channelIndex")
-needs(MeshInterface.sendPosition, "destinationId", "wantResponse")
+needs(MeshInterface.sendData, "wantResponse")
+from meshtastic.serial_interface import SerialInterface
+needs(SerialInterface.__init__, "devPath", "timeout")
 needs(Node.getURL, "includeAll")
 for name in ("getLongName", "getShortName", "getMyNodeInfo", "close"):
     if not hasattr(MeshInterface, name):

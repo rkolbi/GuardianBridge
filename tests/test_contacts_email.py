@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_dispatcher_review as tr  # noqa: E402
 
 FULL = {"name": "Ann", "phone_1": "555-1234", "address": {"street": "1 Main St", "city": "Town"}}
-POS = {"latitude": 36.5, "longitude": -92.0}
+POS = {"latitude": 40.7, "longitude": -74.0}
 
 
 class ContactsAndEmailTests(tr.DispatcherReviewTests):

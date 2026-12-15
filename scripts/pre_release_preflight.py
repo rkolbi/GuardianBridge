@@ -75,6 +75,27 @@ def _run_systemctl(service_name: str, *args: str) -> subprocess.CompletedProcess
     )
 
 
+def check_web_sync(source: Path, deployed: Path) -> CheckResult:
+    """Compare managed web assets only. Tiles and unrelated websites are separate."""
+    required = ["map.php", "mop.php", "db.php", "gb_session.php", "gb_login_guard.php",
+                "map-items/weather_alerts.php", "map-items/health_leds.php", "map-items/upload_limits.php"]
+    files = {Path(name) for name in required}
+    files.update(p.relative_to(source) for p in source.rglob("*")
+                 if p.is_file() and "map-tiles" not in p.relative_to(source).parts
+                 and p.suffix in {".php", ".css", ".js", ".png", ".woff2", ".ico"})
+    differences = []
+    for rel in sorted(files):
+        try:
+            if (source / rel).read_bytes() == (deployed / rel).read_bytes():
+                continue
+        except OSError:
+            pass
+        differences.append(str(rel))
+    if differences:
+        return CheckResult("web", "FAIL", "Missing, unreadable or different: " + ", ".join(differences))
+    return CheckResult("web", "PASS", f"{len(files)} managed web files match.")
+
+
 def check_service(service_name: str) -> CheckResult:
     if shutil.which("systemctl") is None:
         return CheckResult("service", "SKIP", "systemctl not found; service check skipped.")
@@ -250,6 +271,7 @@ def main() -> int:
     parser.add_argument("--min-free-gb-fail", type=float, default=1.0)
     parser.add_argument("--min-free-pct-warn", type=float, default=10.0)
     parser.add_argument("--warnings-ok", action="store_true", help="Exit 0 if there are warnings and no failures")
+    parser.add_argument("--web-root", type=Path, default=Path("/var/www"))
     args = parser.parse_args()
 
     base_dir = Path(args.base_dir).expanduser()
@@ -267,6 +289,7 @@ def main() -> int:
     weather_max_seconds = max(60, weather_max_minutes * 60)
 
     results: list[CheckResult] = []
+    results.append(check_web_sync(base_dir / "www", args.web_root))
     results.append(check_service(args.service_name))
     results.append(check_db_integrity(db_path))
     results.extend(

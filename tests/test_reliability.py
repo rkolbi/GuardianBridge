@@ -212,7 +212,7 @@ class WeatherFetcherAlertTests(unittest.TestCase):
         response = mock.Mock()
         response.raise_for_status = lambda: None
         response.json = lambda: {"features": [{"properties": {
-            "id": "x1", "event": "Flood Warning", "headline": "FW", "severity": "Severe", "expires": "2026-12-11T17:00:00-06:00",
+            "id": "x1", "geocode": {"SAME": ["019163"]}, "event": "Flood Warning", "headline": "FW", "severity": "Severe", "expires": "2026-12-11T17:00:00-06:00",
             "description": "* WHAT...Flooding.\r\n* WHERE...Demo River." + "x" * 9000, "instruction": "Turn around, don't drown.",
             "areaDesc": "Demo County", "urgency": "Immediate", "certainty": "Observed", "senderName": "NWS Demo",
             "parameters": {"NWSheadline": ["FLOOD WARNING IN EFFECT"]}, "sent": "2026-12-11T09:00:00-06:00"}},
@@ -220,6 +220,8 @@ class WeatherFetcherAlertTests(unittest.TestCase):
         with mock.patch.object(self.wf.session, "get", return_value=response):
             self.assertTrue(self.wf.update_alerts_file())
         first, second = json.load(open(self.wf.settings.WEATHER_ALERTS_FILE))
+        self.assertEqual(first["locations"], ["019163"])
+        self.assertIsNone(second["locations"])
         self.assertTrue(first["description"].startswith("* WHAT...Flooding.\n* WHERE"))
         self.assertLessEqual(len(first["description"]), self.wf.ALERT_TEXT_MAX + 4)
         self.assertEqual((first["instruction"], first["area"], first["urgency"], first["sender"], first["nws_headline"]),

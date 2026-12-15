@@ -90,7 +90,7 @@ class DeepReviewTests(tr.DispatcherReviewTests):
     def test_long_sos_alert_is_delivered_in_parts(self):
         radio = Radio()
         self.core.iface = radio
-        text = "\U0001F6A8 [WIDE ALERT] SOSM from Robert K: " + "house fire, two people trapped upstairs \U0001F525 " * 6
+        text = "\U0001F6A8 [WIDE ALERT] SOSM from Alex P: " + "house fire, two people trapped upstairs \U0001F525 " * 6
         self.msg.send_meshtastic_message(text, destinationId="!a", wantAck=True, priority=True)
         self._flush()
         self.assertGreater(len(radio.sent), 1)
@@ -156,7 +156,7 @@ class DeepReviewTests(tr.DispatcherReviewTests):
     # --- 4. node records -------------------------------------------------------------------
     def test_node_records_survive_when_radio_forgets_nodes(self):
         now = time.time()
-        self.gb_db.upsert_node_status("!recent", {"lastHeard": now - 3600, "latitude": 36.5, "longitude": -92.1})
+        self.gb_db.upsert_node_status("!recent", {"lastHeard": now - 3600, "latitude": 40.7, "longitude": -92.1})
         self.gb_db.upsert_node_status("!sos", {"lastHeard": now - 90 * 86400, "sos": "SOS"})
         self.gb_db.upsert_node_status("!tag", {"lastHeard": None, "active_tag_channel": "CERT"})
         self.gb_db.upsert_node_status("!ancient", {"lastHeard": now - 90 * 86400})
@@ -165,7 +165,7 @@ class DeepReviewTests(tr.DispatcherReviewTests):
         self.core.update_node_statuses()
         kept = set(self.gb_db.load_node_statuses_dict())
         self.assertEqual(kept, {"!recent", "!sos", "!tag"})
-        self.assertEqual(self.gb_db.get_node_status("!recent")["latitude"], 36.5)
+        self.assertEqual(self.gb_db.get_node_status("!recent")["latitude"], 40.7)
         self.assertTrue(self.core.node_is_reachable("!recent"))
 
     # --- 5. stale weather -------------------------------------------------------------------

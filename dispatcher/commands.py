@@ -942,14 +942,10 @@ def command_processor_worker() -> None:
                         continue
                     history.append(received_at)
 
-            with core.user_interaction_state_lock:
-                if core.user_interaction_state.get(sender) == "awaiting_sos_choice":
-                    parts = text.upper().split()
-                    cmd_word, cmd_arg = parts[0], parts[1] if len(parts) > 1 else None
-                    if cmd_word in core.ACK_COMMANDS.union(core.RESPONDING_COMMANDS) and cmd_arg and cmd_arg.isdigit():
-                        del core.user_interaction_state[sender]
-                        handle_sos_choice(sender, cmd_word, int(cmd_arg))
-                        continue
+            # Numbered replies always refer to permanent incident IDs, even after restart.
+            if core.first_command_word(text) in core.ACK_COMMANDS | core.RESPONDING_COMMANDS:
+                with core.user_interaction_state_lock:
+                    core.user_interaction_state.pop(sender, None)
 
             handler, args = get_command_handler(text)
             handler(sender, *args)
@@ -1169,7 +1165,13 @@ def _execute_command_payload(command_data: dict[str, Any], source_file: str) -> 
         node_id = command_data.get("node_id")
         if node_id:
             logging.info(f"Processing admin request to clear SOS for node: {node_id}")
-            handle_sos_clear(node_id, admin_clear=True)
+            incident_id = command_data.get("incident_id")
+            if type(incident_id) is not int or incident_id <= 0:
+                _raise_command_payload("Missing or invalid incident_id for admin_clear_sos.")
+            actor = str(command_data.get("requested_by_actor") or "admin")
+            if not handle_sos_clear(node_id, admin_clear=True, incident_id=incident_id, actor=actor):
+                _raise_command_payload("SOS changed or closed. Refresh before clearing.")
+            processed_details["incident_id"] = incident_id
             processed_details["node_id"] = node_id
             return "processed", processed_details
         _raise_command_payload("Missing 'node_id' for admin_clear_sos command.", details={"command": cmd})

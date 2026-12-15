@@ -70,7 +70,7 @@ class FakeNode:
 class FakeIface:
     def __init__(self):
         self.localNode = FakeNode()
-        self.localNode.owner = ("Server 9610", "9610")
+        self.localNode.owner = ("Server 0001", "0001")
         self.metadata = mesh_pb2.DeviceMetadata(firmware_version="2.5.20.4c97351")
 
     def getLongName(self):
@@ -80,13 +80,13 @@ class FakeIface:
         return self.localNode.owner[1]
 
     def getMyNodeInfo(self):
-        return {"user": {"hwModel": "HELTEC_V2_1"}, "position": {"latitude": 36.5, "longitude": -92.0}}
+        return {"user": {"hwModel": "HELTEC_V2_1"}, "position": {"latitude": 40.7, "longitude": -74.0}}
 
 
 notices = []
 radio._notify = lambda code, text: notices.append(code)
 core.iface = FakeIface()
-core.gateway_node_id = "!849b9610"
+core.gateway_node_id = "!f00d0001"
 core.lora_preset_name = "LONG_SLOW"
 node = core.iface.localNode
 out = {}
@@ -174,8 +174,8 @@ radio.keep_change("t")
 out["refuse_long_owner"] = refused(radio.apply_owner, "x" * 40, "GB", "t")
 out["owner_msg"] = radio.apply_owner("GB Gateway", "GBGW", "t")
 out["refuse_position"] = refused(radio.apply_position, "0", "0", "0", False, "t")
-radio.apply_position("36.58777", "-92.05063", "285", False, "t")
-out["position_written"] = ("position", 36.58777, -92.05063, 285) in node.writes
+radio.apply_position("40.71280", "-74.00600", "285", False, "t")
+out["position_written"] = ("position", 40.71280, -74.00600, 285) in node.writes
 
 # restore: path traversal refused, a pre-change backup restores
 out["refuse_traversal"] = refused(radio.restore_backup, "../../etc/passwd", "t")

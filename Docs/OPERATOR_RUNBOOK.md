@@ -1,22 +1,24 @@
 # GuardianBridge Operator Runbook
 
-Print this and keep it next to the server. It is written so that someone who did not
+**Vigil 1.6 · Updated December 15, 2026** · [Printable radio reference](QUICK_REFERENCE.md)
+
+Fill in the site details below for your installation. Confirm them locally before printing. Keep the completed copy with the server. It is written so that someone who did not
 build the system can keep it running during an emergency.
 
 | | |
 |---|---|
-| Server | `dygad`, `192.168.1.42` (DietPi Linux) |
-| Admin panel (MAP) | `http://192.168.1.42/map.php` |
-| Operator panel (MOP) | `http://192.168.1.42/mop.php` |
-| Gateway radio | USB, node `!849b9610`, preset LONG_SLOW |
-| Internet | Starlink (the gateway works without it, see section 4) |
-| Power | Battery backup, 24 h+ (the server cannot see the battery level) |
+| Server | `<hostname>`, `<host-or-IP>` |
+| Admin panel (MAP) | `http://<host-or-IP>/map.php` |
+| Operator panel (MOP) | `http://<host-or-IP>/mop.php` |
+| Gateway radio | `<connection>`, node `<node-id>`, preset `<preset>` |
+| Internet | `<provider>` (the gateway works without it, see section 4) |
+| Power | `<backup type and expected runtime>` |
 
 ---
 
 ## 1. Is it working? (30 seconds)
 
-Any **one** of these is enough:
+Use the checks together. Each covers a different part of the system.
 
 1. **From any radio:** send `gateway` as a direct message to the gateway. The answer shows
    radio, internet, NOAA receiver, active alerts and active SOS.
@@ -25,12 +27,10 @@ Any **one** of these is enough:
    ACTIVE" and "Radio: connected" are green; the **Emergency Readiness** card shows internet,
    NOAA receiver, responders and backups.
 3. **Admins' daily message:** every day at 08:00 admins get "Daily OK ..." by mesh and email.
-   **No daily message = something is wrong.**
+   If it is missing, check `ADMIN_HEARTBEAT_TIME`, the admin tag and delivery routes. The notice can be disabled.
 
-![Health lights all green](Images/v1.6/close-lights.png)
 *All lights green, and the weather alerts in effect below them. Click an alert for its full text: what, where, when, impacts and what to do.*
 
-![Emergency Readiness card](Images/v1.6/close-readiness.png)
 *MAP > Status > Emergency Readiness. Amber lines here are things to look at (a few DMs not confirmed, an open welfare check), not failures.*
 
 Admins (subscribers tagged `ADMIN`) are also told automatically, by mesh and email, when
@@ -39,13 +39,25 @@ messages fail, disk is low, an error happens, or no SOS responder has been heard
 
 ---
 
+### Reading Emergency Readiness
+
+**DEGRADED** names the affected services. If the heartbeat is stale, first confirm the dispatcher is running. A last-known green value cannot confirm present service. Check the version and deployment time when handing over after an update.
+
+| Reading | Operator action |
+|---|---|
+| Radio disconnected or no recent reception | Check the gateway connection, antenna and last-heard data. Verify with a routine `gateway` DM. |
+| Internet offline or email errors | Check mesh and NOAA reception separately. Inspect email backlog before resending. |
+| USB unavailable | Check the configured mount and last verified copy. The source checkout in `Scanned/GB` is separate from the backup folder. |
+| Restore test failed | Review the latest failure and the last successful time. Preserve the known-good backup set. |
+| Weather alert | Compare source, issue time, event end and message expiry. Open the alert for details. |
+
 ## 2. Quick fixes
 
 Log in on the server (keyboard and screen, or `ssh` from the LAN), then:
 
 | Problem | Do this |
 |---|---|
-| Gateway not answering | `sudo systemctl restart guardianbridge` then wait 30 s and send `gateway` |
+| Gateway not answering | Check heartbeat, radio and logs first. For a planned restart, follow the maintenance checklist below. |
 | See what it is doing | `journalctl -u guardianbridge -n 100 --no-pager` |
 | Watch live | `journalctl -u guardianbridge -f` (Ctrl+C to stop) |
 | Radio unplugged or reset | Plug it back in. The service retries by itself every few seconds; no action needed. |
@@ -53,8 +65,7 @@ Log in on the server (keyboard and screen, or `ssh` from the LAN), then:
 | Server rebooted / power returned | Nothing to do: everything starts automatically. Admins get a "Gateway started" message. |
 
 The dispatcher **restarts itself** if it crashes, loses the radio, or stops responding
-(systemd watchdog, within about 2 minutes). Messages that were waiting to be sent are sent
-after the restart. Repeated restarts are reported to admins in one message.
+(systemd watchdog, within about 2 minutes). The dispatcher restores eligible unsent messages and retains pending confirmation deadlines. Repeated restarts are reported to admins in one message.
 
 If the radio hears no other radio for 2 hours, the gateway sends invisible test pings to
 two subscribers' radios. If none answers, admins are told **"Gateway radio may not be
@@ -69,29 +80,27 @@ receiving"**: check the antenna connection first, then swap the radio (section 7
 | `SOS` / `SOSM` (medical) / `SOSF` (fire) / `SOSP` (police) + optional text | Emergency alert to responders, with location |
 | `CLEAR` (or `SAFE`, `CANCEL`) | End your SOS |
 | `Y` / `OK` | Answer an SOS check-in or a welfare check |
-| `SOS TEST` | Test your link: confirms the gateway hears you. Nobody is alerted. |
+| `SOS TEST` | With no active SOS, non-admins get a link test. Admins start a drill. |
 | `gateway` | Gateway status |
-
-Long messages are fine: anything too long for one radio packet arrives as numbered parts
-ending "(1/2)", "(2/2)". Direct messages that cannot be delivered are resent when the radio
-is next heard, a few minutes later (up to 5 times, for up to 12 hours).
-
-"Not delivered" usually means the gateway missed the radio's receipt, not the message: on a
-busy channel the message often arrived anyway. Admins get a notice only when messages stay
-unconfirmed for 30 minutes ("No delivery confirmation for 30+ min ... may have arrived").
+| `ACK 42` / `RESPONDING 42` | Acknowledge / respond to incident #42 |
 | `wx` | Current forecast |
 | `status` | Your own subscription settings |
 | `alerts on/off`, `weather on/off`, `forecasts on/off` | Choose what you receive |
 | `suppress` / `unsuppress` | Stop / restart the repeats of the weather alerts active now (new alerts and an "ended" message still come) |
 | `stock` | Community supplies: offer, ask for, reserve and pick up (section 5d) |
-| `help` or `?` | Command list (one-message summary on LONG_SLOW; `? more` for all) |
+| `?` | Command list (one-message summary on LONG_SLOW; `? more` for all) |
 
-**Responders:** `ACK` (seen it), `RESPONDING` (on my way), `active` (list active SOS).
+**Use `?` for help.** During an open welfare check, a participant’s `HELP` or `HELP ME` raises a real SOS.
+
+**Choose by incident ID.** If the alert shows [#42], send `ACK 42` or `RESPONDING 42`. The `active` list uses row positions. Ignore those numbers when replying. With several incidents open, bare `ACK` displays the ID menu. With one incident it acts immediately. After a closure or restart, check the current ID again.
+
+**Delivery.** The gateway splits long texts into numbered parts. Waiting messages have yet to be sent. Tracked messages remain in the journal while awaiting a destination receipt, including across a restart. A failure or 180-second timeout moves eligible messages to pending retry. They wait for the next qualifying contact after a minimum of 60 seconds for priority messages or 300 seconds for others. The limit is five retries and 12 hours from first failure. A missing receipt can mean the reply was lost. Check with the recipient before manually duplicating a message.
+
+**Counters.** Confirmed counts radio receipts. Failed attempts and timeouts can include multiple attempts for one message. Expired means too old. Gave up means the retry limit was reached. These totals reset when the dispatcher starts. A human responder’s ACK is separate.
 
 **SOS facts:** an SOS goes to responders tagged for that type. If none are tagged, it goes to
-all SOS responders and admins. If no responder has been heard in 6 hours, or nobody ACKs
-within 5 minutes, it goes to everyone. Locations are sent as plain coordinates
-(`36.58777, -92.05063`) that work on any GPS or paper map, plus a map link.
+all SOS responders and admins. If no assigned responder has been heard in six hours, the gateway widens the group. If nobody is reachable, or nobody acknowledges or responds within five minutes, alert subscribers receive a wider alert. Locations are sent as plain coordinates
+(`40.7128, -74.0060` in this example) that work on any GPS or paper map, plus a map link.
 
 ---
 
@@ -106,11 +115,24 @@ within 5 minutes, it goes to everyone. Locations are sent as plain coordinates
   "Last reading: 45°F, 53%RH (as of 9:00 AM)".
 * Nothing needs to be done. Users and admins are told when the internet is back.
 
-![Lights with internet down](Images/v1.6/close-lights-internetdown.png)
 *What MAP shows: Internet DOWN and Email Failing (red); radio, mesh and NOAA receiver stay green.*
 
-![Readiness card with internet down](Images/v1.6/close-readiness-internetdown.png)
 *The readiness card says since when, and that SOS and mesh still work.*
+
+---
+
+## 4a. Operator screen (MOP) checklist, every shift
+
+1. Log in to MOP and click **Test SOS alarm**: you must hear three beeps. If an amber banner says
+   sound is blocked or off, click the page or **Turn sound on**.
+2. No **red banner** at the bottom. A red banner means the screen is not updating: fix the
+   network or log in again before relying on it.
+3. Set the device to never sleep and keep it plugged in.
+4. Verify the sender and ID before using **STAND DOWN #ID**. A queued clearance is a request. Check the refreshed panel for closure. If the incident changed, confirm the new situation separately.
+5. Hand over with the printable reports: MAP > SOS > **Report** next to each SOS, and
+   MAP > Welfare > **Print report**.
+
+*An SOS on MOP: the flashing banner at the top (Acknowledge stops the beeps on this screen), the senders in red in the node list and on the map, and one card per SOS on the right with the person's details and a Map button.*
 
 ---
 
@@ -135,15 +157,15 @@ own **Save NOAA Settings** button (Settings' Save Settings never changes it):
   refreshed every Sunday (`scripts/update_nwr_stations.py`; a failed download keeps the old list).
 * **SAME Location Codes**: tick your county in *Stations near this gateway* (then Save NOAA Settings),
   or in *All stations by state* (then **Apply** there; it changes only the codes shown on that
-  page, so codes from other states stay). The field can also be typed (e.g. 029091). A code starting with
-  1-9 is part of a county (partial county alerting): 829091 = south Howell County. A whole-county
+  page, so codes from other states stay). The field can also be typed using your county's six-digit SAME code. A code starting with
+  1-9 is part of a county (partial county alerting). A whole-county
   code takes alerts for every part; a part code takes alerts for that part and the whole county.
 * **Scan now** measures all 7 channels (about 30 seconds); reload the Radio tab to see the signal
   table, strongest first, with the likely station for each. "use this" picks that channel: then
   **Save NOAA Settings**. With a station chosen, a scan only reports; the station does not change.
 * Every SAME message is decoded: all NWS event codes (https://www.weather.gov/nwr/eventcodes), the
   national EAS codes, and newer codes by their last letter (Warning, Watch, Emergency, Statement).
-  Alerts name their area ("Tornado Warning for Howell County, MO (south) until ...").
+  Alerts name their area (for example, "Tornado Warning for your county (south) until ...").
 * Changes apply within about 10 seconds; no restart. The Readiness card shows the station and
   "(auto)" or "(manual)".
 * Check: on the weekly test (normally Wednesday 11:00 to 12:00) the Readiness card's "last
@@ -158,13 +180,10 @@ own **Save NOAA Settings** button (Settings' Save Settings never changes it):
 * Only the `guardianbridge-noaa` service may use the dongle. An older test service,
   `sdr-decoder`, has been retired (masked); do not re-enable it.
 
-![NOAA receiver card](Images/v1.6/close-radio-noaa.png)
 *The NOAA Weather Radio receiver card (MAP > Radio, last card).*
 
-![NOAA light amber, No station](Images/v1.6/close-lights-nostation.png)
 *"No station": only static for 15 minutes. Check the antenna.*
 
-![Weather radio button playing](Images/v1.6/close-weather-radio.png)
 *Weather radio playing (green).*
 
 ---
@@ -172,33 +191,18 @@ own **Save NOAA Settings** button (Settings' Save Settings never changes it):
 ## 5. After a disaster: welfare check
 
 1. **MAP > Welfare > Start Welfare Check** (or an admin sends `welfare start` from a radio).
-2. Every subscriber gets: "Welfare check: are you OK? Reply OK if you are safe, or HELP if
+2. Eligible subscribers other than the initiating radio receive the default question unless a custom one was supplied: "Welfare check: are you OK? Reply OK if you are safe, or HELP if
    you need help."
 3. Replies appear in **MAP > Welfare** with last-known location. `HELP` starts a normal SOS.
 4. People who have not answered get one reminder after 30 minutes.
 5. **End Welfare Check** (or `welfare end`) sends the summary to admins by mesh and email.
    From a radio, `welfare status` gives the current count at any time.
+6. A cleared SOS changes HELP to **HELP RESOLVED** on an open check. Review the original response time, resolution time and actor. A subsequent HELP can raise another incident.
+7. The check closes automatically after 24 hours by default. Closed responses and reminder times are frozen. An open SOS remains active until separately cleared. After closure, use `SOS` for a new request. An old welfare prompt can already have reached the radio.
 
-![Welfare tab, open check](Images/v1.6/close-welfare.png)
 *MAP > Welfare during a check: who needs help, who has not answered, who is OK, with last-known location.*
 
-![Welfare check report](Images/v1.6/close-welfare-report.png)
 *Print report: the welfare check report for the hand-over or the record.*
-
----
-
-## 4a. Operator screen (MOP) checklist, every shift
-
-1. Log in to MOP and click **Test SOS alarm**: you must hear three beeps. If an amber banner says
-   sound is blocked or off, click the page or **Turn sound on**.
-2. No **red banner** at the bottom. A red banner means the screen is not updating: fix the
-   network or log in again before relying on it.
-3. Set the device to never sleep and keep it plugged in.
-4. Hand over with the printable reports: MAP > SOS > **Report** next to each SOS, and
-   MAP > Welfare > **Print report**.
-
-![MOP during an SOS](Images/v1.6/close-mop-newsos.png)
-*An SOS on MOP: the flashing banner at the top (Acknowledge stops the beeps on this screen), the senders in red in the node list and on the map, and one card per SOS on the right with the person's details and a Map button.*
 
 ---
 
@@ -209,7 +213,6 @@ code, the gateway's name and node, and the command card. Hand it out at communit
 people are on the mesh before they need it. The QR code lets anyone join this channel: keep
 printed copies within the community.
 
-![Join Kit printout](Images/v1.6/close-joinkit.png)
 *The Join Kit printout.*
 
 **Paper roster (go-bag copy).** MAP > Welfare > **Print paper roster** prints everyone's
@@ -219,7 +222,6 @@ what to do if the gateway is down. If the server or power is lost, this is the o
 you have: reprint it after each community meeting or whenever people or details change, and
 keep it private (it holds personal and medical information).
 
-![Paper roster printout](Images/v1.6/close-roster.png)
 *The paper roster (here with made-up people; positions masked).*
 
 ---
@@ -230,7 +232,6 @@ MAP > Users > **Missing Contact Details** lists everyone responders could not fi
 phone, address or location. Click **Ask all to complete** after each community meeting; each
 person gets one radio message with the exact commands to send (never more than once a day).
 
-![Missing contact details card](Images/v1.6/close-profile-gaps.png)
 *Member 12 has no phone or address on file; Ask sends them one message listing what to send.*
 
 ## 5c. Email check
@@ -278,12 +279,13 @@ Members share spare supplies, tools and help over the mesh; operators watch it i
   days, stock-mode timeout, and words that may not be listed, e.g. `firearm, ammunition,
   prescription`). Restart the dispatcher after changing them.
 
-![MAP Stock tab](Images/v1.6/close-stock.png)
 *MAP > Stock: an offer reserved for pickup and two open needs.*
 
 ---
 
 ## 6. Monthly drill (15 minutes)
+
+Check that the sender has no active incident. Review configured contacts and notify participants before testing. If the drill sender needs real help, send a normal SOS without the TEST or DRILL keyword. The drill closes and a new live incident opens with a new ID. Responders must acknowledge the new incident. Never send CLEAR merely to finish the superseded drill.
 
 1. An admin sends `SOS TEST` to the gateway. Every message is marked **[TEST]**; the public is
    never alerted (escalations go to responders and admins only); no SOS marker appears on the map.
@@ -341,14 +343,16 @@ on MAP's Readiness card: red if a check failed or the test has not run for 2 day
 made before an upgrade added tables (the next nightly copy fixes it). Run it by hand:
 `sudo -u meshweather /opt/GuardianBridge/.venv/bin/python /opt/GuardianBridge/scripts/restore_drill.py`.
 
+### Before planned maintenance
+
+Check for active incidents, open welfare checks, queued commands, outgoing email, waiting mesh messages, outstanding receipts and pending retries. Wait for outstanding work to finish. Check for an ongoing firmware update. Save and verify backups. Review the [deployment checklist](Guide%20to%20Deploying%20GuardianBridge.md) before installing files.
+
 ### Restarting the dispatcher from MAP
 
 Settings tab, top: **Restart dispatcher** (after changing settings, or if it misbehaves).
 Radio messages pause for about 30 seconds; waiting messages are kept. Refused while an SOS is
-active, during a radio firmware update, or within 3 minutes of the last restart. At the server:
-`sudo systemctl restart guardianbridge` (always works).
+active, during a radio firmware update, or within 3 minutes of the last restart. A server-side restart bypasses these panel checks. Confirm the maintenance checklist first.
 
-![Dispatcher service card](Images/v1.6/close-dispatcher-card.png)
 *With an SOS active, the button explains why a restart is held back.*
 
 During a radio firmware update or a restart from MAP, MOP shows an amber "planned" notice
@@ -374,7 +378,6 @@ is not running" warning.
 - If something goes wrong: `journalctl -u guardianbridge-radio-update` shows each step. Saved
   firmware and settings images are in `/opt/GuardianBridge/data/firmware/backup/`.
 
-![Radio tab top cards](Images/v1.6/close-radio-top.png)
 *MAP > Radio: the gateway radio, firmware, names and position, and the settings backups (restore any of the last 20).*
 
 ---
@@ -385,23 +388,25 @@ is not running" warning.
 |---|---|---|
 | Database | `/opt/GuardianBridge/AutoBackUp/` (last 56 kept) | every 6 hours |
 | Database, radio settings, `.env` | `/mnt/USB/GuardianBridge-backups/` (30 days) | nightly 03:30 |
-| Code + DB before each change | `/opt/GuardianBridge-rollback-*/` | at each update |
+| Rebuild kit | External backup directory, `rebuild_kit_YYYYMMDD.tar.gz` | Nightly with USB copy |
+| Restore test | `data/restore_drill.json` | 04:15 in the supplied crontab |
 
-The backups contain names, phone numbers, addresses and medical notes: they are readable
-only by the service. **Restore the database:** MAP > Settings > Database Maintenance > Restore
-(choose a backup), or copy a backup file back with the service stopped:
+These are default schedules. Protect the backups, which can contain personal data, credentials and channel keys. A verified copy and a successful restore test are separate checks.
 
-![Database maintenance card](Images/v1.6/close-db-maintenance.png)
-*MAP > Settings > Database Maintenance: Backup DB, Restore DB (newest backup or a chosen one) and the automatic backup interval.*
+**Database recovery**
 
+1. Identify the approved recovery point and preserve the current database with a SQLite-aware backup. Pause other writers, including scheduled jobs and panel activity. A restore can bring back older incident states and queued messages.
+2. In MAP > Settings > Database Maintenance, review the chosen backup. For command-line recovery, first preview the selected file with the rollback helper. Replace the sample filename.
+
+```bash
+cd /opt/GuardianBridge
+.venv/bin/python scripts/rollback_guardianbridge.py --list-backups
+.venv/bin/python scripts/rollback_guardianbridge.py --backup-file AutoBackUp/guardianbridge_db_YYYYMMDD_HHMMSS.db --dry-run
 ```
-sudo systemctl stop guardianbridge
-sudo -u meshweather cp /opt/GuardianBridge/AutoBackUp/guardianbridge_db_<DATE>.db /opt/GuardianBridge/data/guardianbridge.db
-sudo rm -f /opt/GuardianBridge/data/guardianbridge.db-wal /opt/GuardianBridge/data/guardianbridge.db-shm
-sudo systemctl start guardianbridge
-```
 
----
+3. Verify the selected path, safety snapshot and service-control plan. For an approved restore, repeat the preview command without `--dry-run` and review the prompt. The account needs permission to manage the service and write the database. Do not delete WAL or SHM files by hand.
+4. Verify SQLite integrity, the dispatcher heartbeat, the radio and the restored incident and queue states. Reconcile older records with the shift log before resuming normal operation. For replacement hardware, follow [REBUILD.md](REBUILD.md).
+
 
 ## 9. Where things are
 

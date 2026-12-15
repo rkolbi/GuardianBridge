@@ -91,6 +91,7 @@ def init_db():
     os.makedirs(os.path.dirname(settings.DB_PATH), exist_ok=True)
     with _conn() as conn:
         conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("BEGIN IMMEDIATE")  # serialize migrations across dispatcher and cron
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS subscribers (
@@ -357,6 +358,14 @@ def init_db():
             """
         )
         conn.execute("CREATE INDEX IF NOT EXISTS idx_stock_events_item ON stock_events(stock_item_id)")
+        for table, column, kind in (
+            ("welfare_responses", "resolved_at", "INTEGER"),
+            ("welfare_responses", "resolved_by", "TEXT"),
+            ("outgoing_mesh", "ack_deadline", "REAL"),
+        ):
+            if column not in {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_mesh_deadline ON outgoing_mesh(ack_deadline)")
         res_cols = {row["name"] for row in conn.execute("PRAGMA table_info(stock_reservations)").fetchall()}
         if "reminded_at" not in res_cols:
             conn.execute("ALTER TABLE stock_reservations ADD COLUMN reminded_at INTEGER")
@@ -638,6 +647,34 @@ def load_active_sos_logs():
     return entries
 
 
+def mesh_message_current(scope, node_id):
+    """Check the original incident, even when the same node has started a new one."""
+    if not scope:
+        return True
+    kind, _, key = scope.partition(":")
+    ensure_db()
+    with _conn() as conn:
+        if kind == "welfare":
+            return conn.execute(
+                """SELECT 1 FROM welfare_responses r JOIN welfare_checks c ON c.id = r.check_id
+                   WHERE c.id = ? AND c.closed_at IS NULL AND r.node_id = ? AND r.status = 'pending'""",
+                (key, node_id),
+            ).fetchone() is not None
+        if kind == "sos":
+            return conn.execute("SELECT 1 FROM sos_log WHERE id = ? AND active = 1", (key,)).fetchone() is not None
+        if kind == "sos_menu":
+            rows = conn.execute("SELECT id FROM sos_log WHERE active = 1 ORDER BY id")
+            return key == ",".join(str(row["id"]) for row in rows)
+        if kind == "standdown":
+            return conn.execute(
+                """SELECT 1 FROM sos_log old WHERE old.id = ? AND old.active = 0
+                   AND NOT EXISTS (SELECT 1 FROM sos_log newer WHERE newer.id > old.id
+                   AND json_extract(newer.data_json, '$.node_id') = json_extract(old.data_json, '$.node_id'))""",
+                (key,),
+            ).fetchone() is not None
+        return False
+
+
 def insert_sos_log(entry):
     ensure_db()
     active = 1 if entry.get("active") else 0
@@ -657,6 +694,14 @@ def update_sos_log(entry_id, entry):
             "UPDATE sos_log SET data_json = ?, active = ? WHERE id = ?",
             (json.dumps(entry), active, entry_id),
         )
+        if not active and entry.get("cleared_at") and not entry.get("drill"):
+            # Preserve the original HELP timestamp and freeze already closed reports.
+            conn.execute(
+                """UPDATE welfare_responses SET status = 'resolved', resolved_at = ?, resolved_by = ?
+                   WHERE node_id = ? AND status = 'help' AND check_id IN
+                   (SELECT id FROM welfare_checks WHERE closed_at IS NULL)""",
+                (int(time.time()), entry.get("cleared_by"), entry["node_id"]),
+            )
 
 
 def clear_sos_log():
@@ -815,14 +860,14 @@ def fetch_failed_dm_for_node(node_id):
     return matched
 
 
-def failed_dm_exists(node_id, text):
+def failed_dm_exists(node_id, text, scope=None):
     """True if this exact text is already queued for retry to node_id."""
-    return any(m.get("text") == text for m in fetch_failed_dm_for_node(node_id))
+    return any(m.get("text") == text and m.get("scope") == scope for m in fetch_failed_dm_for_node(node_id))
 
 
-def delete_failed_dm_matching(node_id, text):
+def delete_failed_dm_matching(node_id, text, scope=None):
     """Remove queued retries of this text to node_id (it was confirmed). Returns the count."""
-    ids = [m["id"] for m in fetch_failed_dm_for_node(node_id) if m.get("text") == text]
+    ids = [m["id"] for m in fetch_failed_dm_for_node(node_id) if m.get("text") == text and m.get("scope") == scope]
     delete_failed_dm(ids)
     return len(ids)
 
@@ -1606,6 +1651,8 @@ def restore_database_from_backup(source_db_path, retries=5):
                 src_conn.backup(dst_conn)
                 dst_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             dst_conn.execute("PRAGMA foreign_keys=ON")
+            # Restoring an older backup can remove columns added by this version.
+            init_db()
             return True
         except sqlite3.OperationalError as exc:
             last_error = exc
@@ -1694,12 +1741,12 @@ def set_welfare_response(check_id, node_id, status, now_ts=None):
     with _conn() as conn:
         if status == "help":
             cur = conn.execute(
-                "UPDATE welfare_responses SET status = 'help', responded_at = ? WHERE check_id = ? AND node_id = ? AND status != 'help'",
+                "UPDATE welfare_responses SET status = 'help', resolved_at = NULL, resolved_by = NULL, responded_at = ? WHERE check_id = ? AND node_id = ? AND status != 'help' AND check_id IN (SELECT id FROM welfare_checks WHERE closed_at IS NULL)",
                 (now_ts, int(check_id), str(node_id)),
             )
         else:
             cur = conn.execute(
-                "UPDATE welfare_responses SET status = ?, responded_at = ? WHERE check_id = ? AND node_id = ? AND status = 'pending'",
+                "UPDATE welfare_responses SET status = ?, responded_at = ? WHERE check_id = ? AND node_id = ? AND status = 'pending' AND check_id IN (SELECT id FROM welfare_checks WHERE closed_at IS NULL)",
                 (status, now_ts, int(check_id), str(node_id)),
             )
         return cur.rowcount > 0
@@ -1710,7 +1757,7 @@ def mark_welfare_reminded(check_id, node_ids, now_ts=None):
     now_ts = int(now_ts if now_ts is not None else time.time())
     with _conn() as conn:
         conn.executemany(
-            "UPDATE welfare_responses SET reminded_at = ? WHERE check_id = ? AND node_id = ?",
+            "UPDATE welfare_responses SET reminded_at = ? WHERE check_id = ? AND node_id = ? AND status = 'pending' AND check_id IN (SELECT id FROM welfare_checks WHERE closed_at IS NULL)",
             [(now_ts, int(check_id), str(n)) for n in node_ids],
         )
 
@@ -1730,6 +1777,18 @@ def close_welfare_check(check_id, closed_by, now_ts=None):
 # Every queued radio message is written here and removed once it has been handled, so
 # messages still waiting when the dispatcher stops are sent after it restarts.
 
+@contextmanager
+def write_transaction():
+    """Nested database helpers share one immediate SQLite transaction."""
+    ensure_db()
+    with _conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        yield
+
+
+retry_transfer = write_transaction
+
+
 def journal_outgoing_mesh(payload, priority=False, created_at=None):
     ensure_db()
     with _conn() as conn:
@@ -1746,12 +1805,40 @@ def delete_outgoing_mesh(journal_id):
         conn.execute("DELETE FROM outgoing_mesh WHERE id = ?", (int(journal_id),))
 
 
+def mark_awaiting_ack(journal_id, deadline):
+    ensure_db()
+    with _conn() as conn:
+        conn.execute("UPDATE outgoing_mesh SET ack_deadline = ? WHERE id = ?", (deadline, journal_id))
+
+
+def journal_contains(journal_id):
+    ensure_db()
+    with _conn() as conn:
+        return conn.execute("SELECT 1 FROM outgoing_mesh WHERE id = ?", (journal_id,)).fetchone() is not None
+
+
+def mesh_ack_count():
+    ensure_db()
+    with _conn() as conn:
+        return conn.execute("SELECT COUNT(*) FROM outgoing_mesh WHERE ack_deadline IS NOT NULL").fetchone()[0]
+
+
+def expired_mesh_acks(now):
+    ensure_db()
+    with _conn() as conn:
+        rows = conn.execute(
+            "SELECT id, payload_json FROM outgoing_mesh WHERE ack_deadline <= ? ORDER BY ack_deadline LIMIT 100",
+            (now,),
+        ).fetchall()
+    return [(row["id"], json.loads(row["payload_json"])) for row in rows]
+
+
 def load_outgoing_mesh():
     """All journaled messages, priority first, oldest first."""
     ensure_db()
     with _conn() as conn:
         rows = conn.execute(
-            "SELECT id, priority, payload_json, created_at FROM outgoing_mesh ORDER BY priority DESC, id ASC"
+            "SELECT id, priority, payload_json, created_at, ack_deadline FROM outgoing_mesh ORDER BY priority DESC, id ASC"
         ).fetchall()
     out = []
     for r in rows:
@@ -1759,7 +1846,7 @@ def load_outgoing_mesh():
             payload = json.loads(r["payload_json"])
         except (TypeError, ValueError):
             payload = None
-        out.append({"id": r["id"], "priority": bool(r["priority"]), "payload": payload, "created_at": r["created_at"]})
+        out.append({"id": r["id"], "priority": bool(r["priority"]), "payload": payload, "ack_deadline": r["ack_deadline"], "created_at": r["created_at"]})
     return out
 
 

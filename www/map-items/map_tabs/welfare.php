@@ -23,7 +23,7 @@
                     <?php endif; ?>
                 </div>
                 <?php if ($gb_welfare):
-                    $gb_counts = ['ok' => 0, 'help' => 0, 'pending' => 0];
+                    $gb_counts = ['ok' => 0, 'resolved' => 0, 'help' => 0, 'pending' => 0];
                     foreach ($gb_welfare['responses'] as $gb_r) { $gb_counts[$gb_r['status']] = ($gb_counts[$gb_r['status']] ?? 0) + 1; }
                     $gb_order = ['help' => 0, 'pending' => 1, 'ok' => 2];
                     usort($gb_welfare['responses'], function ($a, $b) use ($gb_order) { return ($gb_order[$a['status']] ?? 3) <=> ($gb_order[$b['status']] ?? 3); });
@@ -36,7 +36,8 @@
                     <p class="text-slate-400 mb-4">Started <?= htmlspecialchars(gb_local_date('M j, H:i', intval($gb_welfare['started_at']))) ?> by <?= htmlspecialchars($gb_welfare['started_by']) ?>.
                         <span class="text-red-300 font-semibold ml-2"><?= $gb_counts['help'] ?> need help</span>
                         <span class="text-yellow-300 ml-2"><?= $gb_counts['pending'] ?> no answer</span>
-                        <span class="text-green-300 ml-2"><?= $gb_counts['ok'] ?> OK</span></p>
+                        <span class="text-green-300 ml-2"><?= $gb_counts['ok'] ?> OK</span>
+                        <span class="ml-2"><?= $gb_counts['resolved'] ?> resolved</span></p>
                     <div class="overflow-x-auto"><table class="gb-stack w-full text-left text-sm">
                         <thead><tr class="text-slate-400"><th class="py-2 pr-4">Name</th><th class="py-2 pr-4">Status</th><th class="py-2 pr-4">Answered</th><th class="py-2 pr-4">Last heard</th><th class="py-2 pr-4">Last known location</th></tr></thead>
                         <tbody>
@@ -45,10 +46,12 @@
                             $gb_ns = $gb_welfare_pos[$gb_nid] ?? [];
                             $gb_lh = isset($gb_ns['lastHeard']) && is_numeric($gb_ns['lastHeard']) ? time() - intval($gb_ns['lastHeard']) : null;
                             $gb_lat = $gb_ns['latitude'] ?? null; $gb_lon = $gb_ns['longitude'] ?? null;
-                            $gb_st = ['help' => ['NEEDS HELP', 'text-red-300 font-semibold'], 'pending' => ['no answer', 'text-yellow-300'], 'ok' => ['OK', 'text-green-300']][$gb_r['status']] ?? [$gb_r['status'], '']; ?>
+                            $gb_st = ['resolved' => ['HELP RESOLVED', 'text-slate-300'], 'help' => ['NEEDS HELP', 'text-red-300 font-semibold'], 'pending' => ['no answer', 'text-yellow-300'], 'ok' => ['OK', 'text-green-300']][$gb_r['status']] ?? [$gb_r['status'], '']; ?>
                             <tr class="border-t border-slate-700">
                                 <td class="py-2 pr-4"><?= htmlspecialchars($gb_welfare_names[$gb_nid] ?? $gb_nid) ?> <span class="text-slate-500"><?= htmlspecialchars($gb_nid) ?></span></td>
-                                <td class="py-2 pr-4 <?= $gb_st[1] ?>"><?= htmlspecialchars($gb_st[0]) ?><?= (!empty($gb_r['reminded_at']) && $gb_r['status'] === 'pending') ? ' <span class="text-slate-500">(reminded)</span>' : '' ?></td>
+                                <td class="py-2 pr-4 <?= $gb_st[1] ?>"><?= htmlspecialchars($gb_st[0]) ?><?php if (!empty($gb_r['resolved_at'])): ?>
+                                    <small><?= htmlspecialchars(gb_local_date('M j, H:i', intval($gb_r['resolved_at'])) . ' by ' . $gb_r['resolved_by']) ?></small>
+                                <?php endif; ?><?= (!empty($gb_r['reminded_at']) && $gb_r['status'] === 'pending') ? ' <span class="text-slate-500">(reminded)</span>' : '' ?></td>
                                 <td class="py-2 pr-4"><?= !empty($gb_r['responded_at']) ? htmlspecialchars(gb_local_date('H:i', intval($gb_r['responded_at']))) : '&ndash;' ?></td>
                                 <td class="py-2 pr-4"><?= htmlspecialchars(format_age_string($gb_lh)) ?></td>
                                 <td class="py-2 pr-4"><?= ($gb_lat !== null && $gb_lon !== null) ? htmlspecialchars(sprintf('%.5f, %.5f', $gb_lat, $gb_lon)) : '&ndash;' ?></td>

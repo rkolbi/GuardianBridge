@@ -6,6 +6,7 @@ import tempfile
 import time
 import types
 import unittest
+from unittest import mock
 from pathlib import Path
 from datetime import datetime, timedelta, tzinfo
 
@@ -276,6 +277,52 @@ class DispatcherTests(unittest.TestCase):
 
         status = self.dispatcher.gb_db.get_node_status(sender_id)
         self.assertEqual(status.get("sos"), "SOSM")
+
+    def test_sos_position_request_never_waits_for_the_answer(self):
+        # meshtastic 2.7.11: sendPosition(wantResponse=True) blocks up to 300 s for the reply,
+        # which would hold up the SOS alert. The request must go out without waiting.
+        import time as _time
+
+        sender_id = "!aaaa2222"
+        self.dispatcher.core.subscribers = {sender_id: {"name": "Bea"}}
+        sent, data = [], []
+        self.dispatcher.sos.send_meshtastic_message = lambda text, **kwargs: sent.append((text, kwargs))
+        self.dispatcher.sos.queue_sos_email_notification = lambda *args, **kwargs: None
+
+        class Iface:
+            def sendPosition(self, **kw):
+                raise AssertionError("sendPosition waits for the reply; it must not be used for SOS")
+
+            def sendData(self, payload, **kw):
+                data.append((payload, kw))
+
+        # Stand-ins for the two protobuf modules (the real names are checked in
+        # test_real_meshtastic_api against the installed library).
+        mesh_pb2 = types.ModuleType("meshtastic.protobuf.mesh_pb2")
+        mesh_pb2.Position = type("Position", (), {})
+        portnums_pb2 = types.ModuleType("meshtastic.protobuf.portnums_pb2")
+        portnums_pb2.PortNum = types.SimpleNamespace(POSITION_APP=3)
+        stubs = {"meshtastic.protobuf.mesh_pb2": mesh_pb2, "meshtastic.protobuf.portnums_pb2": portnums_pb2}
+        self.dispatcher.core.iface = Iface()
+        try:
+            with mock.patch.dict(sys.modules, stubs), \
+                 mock.patch.object(sys.modules["meshtastic.protobuf"], "mesh_pb2", mesh_pb2, create=True), \
+                 mock.patch.object(sys.modules["meshtastic.protobuf"], "portnums_pb2", portnums_pb2, create=True):
+                start = _time.monotonic()
+                self.dispatcher.sos.handle_sos_alert(sender_id, "SOS", "Need help")
+                self.assertLess(_time.monotonic() - start, 5)
+        finally:
+            self.dispatcher.core.iface = None
+
+        self.assertEqual(len(data), 1)
+        payload, kw = data[0]
+        self.assertIsInstance(payload, mesh_pb2.Position)
+        self.assertEqual(kw["destinationId"], sender_id)
+        self.assertEqual(kw["portNum"], 3)
+        self.assertTrue(kw["wantResponse"])
+        self.assertNotIn("onResponse", kw)
+        self.assertEqual(len(self.dispatcher.gb_db.load_active_sos_logs()), 1)
+        self.assertTrue(sent)  # responders were alerted
 
     def test_handle_sos_ack_and_responding_updates_lists(self):
         sender_id = "!sos1111"
@@ -610,6 +657,8 @@ class DispatcherTests(unittest.TestCase):
         with open(weather_script, "w", encoding="utf-8") as f:
             f.write("print('ok')\n")
 
+        import threading
+        started = threading.Event()
         calls = []
 
         class DummyResult:
@@ -621,6 +670,7 @@ class DispatcherTests(unittest.TestCase):
 
         def fake_run(cmd, **kwargs):
             calls.append((cmd, kwargs))
+            started.set()
             return DummyResult()
 
         self.dispatcher.commands.subprocess.run = fake_run
@@ -630,6 +680,7 @@ class DispatcherTests(unittest.TestCase):
                 source_file="test:run_weather_fetcher",
             )
             self.dispatcher.commands.process_command_jobs(max_jobs=5)
+            self.assertTrue(started.wait(5), "background weather script did not start")
         finally:
             self.dispatcher.commands.subprocess.run = original_run
 

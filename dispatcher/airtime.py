@@ -19,6 +19,13 @@ PRESETS = {
     "LONG_MODERATE": (11, 125.0, 8),
     "LONG_SLOW": (12, 125.0, 8),
     "VERY_LONG_SLOW": (12, 62.5, 8),
+    "LONG_TURBO": (11, 500.0, 8),
+    # Named by the meshtastic library (2.7.11) but not set up by the radio firmware yet:
+    # its modemPresetToParams() gives them the LONG_FAST settings, so they are timed the same.
+    "LITE_FAST": (11, 250.0, 5),
+    "LITE_SLOW": (11, 250.0, 5),
+    "NARROW_FAST": (11, 250.0, 5),
+    "NARROW_SLOW": (11, 250.0, 5),
 }
 DEFAULT_PRESET = "LONG_FAST"  # Meshtastic's default, used if the radio's setting can't be read
 

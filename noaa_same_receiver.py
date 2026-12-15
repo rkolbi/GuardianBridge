@@ -258,8 +258,9 @@ class AlertStore:
     def add(self, alert):
         if any(a.get("id") == alert["id"] for a in self.alerts):
             return False
-        self.alerts.append(alert)
-        self.save()
+        updated = self.alerts + [alert]
+        _write_json(self.path, updated)
+        self.alerts = updated
         return True
 
     def save(self):
@@ -514,9 +515,9 @@ class Receiver:
         self.recent = {k: v for k, v in self.recent.items() if ts - v < DUPLICATE_WINDOW_SECONDS}
         if header["raw"] in self.recent:
             return None
-        self.recent[header["raw"]] = ts
         self.status.update(last_message_at=datetime.now(timezone.utc).isoformat(), last_message=header["raw"])
         if header["is_test"]:
+            self.recent[header["raw"]] = ts
             logging.info(f"Heard {header['event']} ({header['event_code']}) from {header['sender']}.")
             self.status.update(last_test_at=datetime.now(timezone.utc).isoformat(), last_test=header["event"])
             return None
@@ -526,6 +527,8 @@ class Receiver:
         alert = make_alert(header)
         if self.store.add(alert):
             logging.warning(f"NOAA alert received: {alert['headline']}")
+        # Only suppress repeated transmissions after a successful durable write.
+        self.recent[header["raw"]] = ts
         return alert
 
     def scan(self, config):
@@ -621,6 +624,29 @@ class Receiver:
         else:
             logging.info(f"Station heard on {channel_label(frequency)}.")
 
+    @staticmethod
+    def _stop_pipeline(*processes):
+        for proc in processes:
+            if proc is None:
+                continue
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
+            except OSError:
+                logging.exception("Could not stop receiver child")
+            finally:
+                for stream in (proc.stdin, proc.stdout):
+                    if stream is not None:
+                        try:
+                            stream.close()
+                        except OSError:
+                            logging.exception("Could not close receiver pipe")
+
     def listen(self, frequency, until=None, config=None):
         """Decode one station until stopped. Returns "retune" when settings changed, a scan was
         requested or a periodic rescan is due; otherwise None (the pipeline stopped)."""
@@ -630,6 +656,7 @@ class Receiver:
         rtl_cmd, decoder_cmd = build_pipeline(frequency, config)
         logging.info(f"Listening on {channel_label(frequency)}.")
         self.status.update(state="listening", frequency_mhz=frequency, listening_since=datetime.now(timezone.utc).isoformat(), error=None)
+        rtl = decoder = None
         try:
             rtl = subprocess.Popen(rtl_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             if self.signal is not None:
@@ -644,7 +671,8 @@ class Receiver:
                 decoder = subprocess.Popen(decoder_cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
                 threading.Thread(target=noaa_audio.relay, args=(rtl.stdout, decoder.stdin, self.audio),
                                  kwargs={"monitor": self.signal}, name="noaa-relay", daemon=True).start()
-        except OSError as e:
+        except (OSError, RuntimeError) as e:
+            self._stop_pipeline(decoder, rtl)
             logging.error(f"Could not start receiver pipeline: {e}")
             self.status.update(state="error", error=str(e))
             return
@@ -686,13 +714,7 @@ class Receiver:
                     except Exception as e:
                         logging.error(f"Error handling decoder output: {e}", exc_info=True)
         finally:
-            for proc in (decoder, rtl):
-                if proc.poll() is None:
-                    proc.terminate()
-                    try:
-                        proc.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
+            self._stop_pipeline(decoder, rtl)
         if not _stop and not rescan_due:
             logging.warning("Receiver pipeline stopped (dongle unplugged or error); restarting.")
             self.status.update(state="error", error="receiver pipeline stopped")

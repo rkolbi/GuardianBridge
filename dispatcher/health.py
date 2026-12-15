@@ -4,6 +4,7 @@ Admin notices go to ADMIN-tagged subscribers by mesh DM and by email (their subs
 email plus ADMIN_ALERT_EMAILS). Email is queued, so notices raised while the internet is
 down are delivered once it returns.
 """
+import json
 import logging
 import os
 import shutil
@@ -566,7 +567,7 @@ def _safe_email_status():
 
 def _safe_count_journal():
     try:
-        return gb_db.count_outgoing_mesh()
+        return max(0, gb_db.count_outgoing_mesh() - gb_db.mesh_ack_count())
     except Exception:
         return None
 
@@ -581,9 +582,22 @@ def _last_backup_info():
     except OSError:
         pass
     ext = getattr(settings, "EXTERNAL_BACKUP_DIR", "")
+    info["drive"] = "unavailable" if ext else "disabled"
     try:
+        with open(os.path.join(settings.DATA_DIR, "restore_drill.json")) as f:
+            drill = json.load(f)
+        info["restore_ok"] = drill.get("ok")
+        info["restore_success"] = drill.get("last_success") or (drill.get("at") if drill.get("ok") else None)
+    except (OSError, ValueError, AttributeError):
+        pass
+    marker = os.path.join(settings.DATA_DIR, "external_backup.ok")
+    try:
+        if ext and os.path.isfile(marker):
+            info["external"] = datetime.fromtimestamp(os.path.getmtime(marker), core.local_tz).isoformat()
         latest = os.path.join(ext, "LATEST.txt") if ext else ""
-        if latest and os.path.exists(latest):
+        if ext and os.path.isdir(ext) and os.stat(ext).st_dev != os.stat(settings.DATA_DIR).st_dev:
+            info["drive"] = "mounted"
+        if info["drive"] == "mounted" and os.path.isfile(latest):
             info["external"] = datetime.fromtimestamp(os.path.getmtime(latest), core.local_tz).isoformat()
     except OSError:
         pass
@@ -625,6 +639,7 @@ def status_snapshot():
     except Exception:
         welfare_open = False
     return {
+        "version": settings.SERVER_VERSION,
         "internet": internet_state(),
         "internet_since": (core.dispatcher_state.get("internet") or {}).get("since"),
         "responder_coverage": coverage,

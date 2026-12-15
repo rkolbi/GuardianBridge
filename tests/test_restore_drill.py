@@ -61,6 +61,13 @@ class RestoreDrillTests(unittest.TestCase):
         self.assertEqual([c["source"] for c in data["checks"]], ["AutoBackUp", "backup drive"])
         self.assertEqual(data["checks"][0]["rows"], {"subscribers": 3})
 
+    def test_last_success_survives_failed_restore(self):
+        first = self.run_drill()
+        (self.drive / "env_20261211.txt").unlink()
+        second = self.run_drill()
+        self.assertFalse(second["ok"])
+        self.assertEqual(second["last_success"], first["at"])
+
     def test_corrupt_backup_fails(self):
         newest = self.auto / "guardianbridge_db_20261211_120000.db"
         make_db(newest)

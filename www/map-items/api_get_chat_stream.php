@@ -10,6 +10,7 @@ if (!$is_map_admin && !$is_mop_operator) {
     header('Content-Type: application/json');
     die(json_encode(['error' => 'Authentication required.']));
 }
+session_write_close();
 
 require_once __DIR__ . '/../db.php';
 

@@ -61,6 +61,11 @@ text-lg">●</span> Weather Fetcher Cron (Last run: ' . get_file_age_string($wea
                     ?>
                     <div class="card p-6 lg:row-span-2" id="readiness-card">
                         <h2 class="text-2xl font-bold mb-4 text-slate-100">Emergency Readiness</h2>
+                        <?php $details = gb_readiness_details($dispatcher_status, $dispatcher_live, $data_dir); ?>
+                        <div id="gb-readiness-details" aria-live="polite">
+                            <?php if ($details['issues']): ?><p class="text-red-300 font-bold">DEGRADED · <?= htmlspecialchars(implode(' · ', $details['issues'])) ?></p><?php endif; ?>
+                            <?php foreach ($details['lines'] as $line): ?><p class="text-sm text-slate-300"><?= htmlspecialchars($line) ?></p><?php endforeach; ?>
+                        </div>
                         <?php if (empty($gb_health)): ?>
                             <p class="text-slate-400">No readiness data yet (dispatcher not running or older version).</p>
                         <?php else: ?>
@@ -143,7 +148,6 @@ text-lg">●</span> Weather Fetcher Cron (Last run: ' . get_file_age_string($wea
                                     </form>
                                 <?php endif; ?>
                             <?php endif; ?>
-                            <p class="flex items-center"><?= $gb_ddot(intval($gb_dm['failed'] ?? 0) === 0 ? true : null) ?> DMs since start: <?= intval($gb_dm['delivered'] ?? 0) ?> delivered, <?= intval($gb_dm['implicit'] ?? 0) ?> probably delivered, <?= intval($gb_dm['failed'] ?? 0) ?> failed</p>
                             <?php
                                 $gb_local_age = !empty($gb_backup['local']) ? get_iso_age_seconds($gb_backup['local'], null) : null;
                                 $gb_ext_age = !empty($gb_backup['external']) ? get_iso_age_seconds($gb_backup['external'], null) : null;

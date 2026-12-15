@@ -322,6 +322,7 @@ $active_sos_list = [];
 foreach ($active_sos_entries as $entry) {
     if (!empty($entry['active'])) {
         $active_sos_list[] = [
+            'incident_id' => intval($entry['id']),
             'node_id' => $entry['node_id'] ?? 'N/A',
             'sos_type' => $entry['sos_type'] ?? 'SOS',
             'user_name' => $entry['user_info']['name'] ?? 'Unknown',
@@ -339,6 +340,7 @@ $gb_h = is_array($dispatcher_status['health'] ?? null) ? $dispatcher_status['hea
 $gb_cov = is_array($gb_h['responder_coverage'] ?? null) ? $gb_h['responder_coverage'] : [];
 $gb_em = is_array($gb_h['email'] ?? null) ? $gb_h['email'] : [];
 $readiness = [
+    'details' => gb_readiness_details($dispatcher_status, $dispatcher_active, $data_dir),
     'available' => !empty($gb_h) && $dispatcher_active,
     'stale' => !empty($gb_h) && !$dispatcher_active,  // only old readings: not shown as current
     'internet' => (string)($gb_h['internet'] ?? 'unknown'),
@@ -367,7 +369,7 @@ if (is_array($gb_wf) && (empty($gb_wf['closed_at']) || (time() - intval($gb_wf['
     foreach ($gb_wf['responses'] as $r) {
         $st = (string)$r['status'];
         $counts[$st] = ($counts[$st] ?? 0) + 1;
-        if ($st === 'ok') { continue; }  // operators need the ones still at risk
+        if ($st === 'ok' || $st === 'resolved') { continue; }  // operators need the ones still at risk
         $nid = (string)$r['node_id'];
         $ns = $gb_wf_status[$nid] ?? [];
         $sub = $gb_wf_subs[$nid] ?? [];

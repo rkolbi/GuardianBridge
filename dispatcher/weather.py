@@ -173,6 +173,8 @@ def _load_alert_list(path: str, now: datetime, default_source: str):
         alerts.append(
             {
                 "headline": alert["headline"],
+                "locations": alert.get("locations"),
+                "issued": alert.get("issued") or alert.get("sent"),
                 "event": str(alert.get("event") or "").strip(),
                 "source": alert.get("source") or default_source,
             }
@@ -194,14 +196,32 @@ def load_active_alerts(now: datetime = None):
     return (nws or []) + (same or []), nws is not None
 
 
+def _same_warning(a, b):
+    """Require matching areas and issue minute. Missing evidence favors delivery."""
+    if a["source"] == b["source"] or not a["event"] or a["event"].casefold() != b["event"].casefold():
+        return False
+    for alert in (a, b):
+        codes = alert.get("locations")
+        if not isinstance(codes, list) or not codes or not all(
+            isinstance(code, str) and len(code) == 6 and code.isascii() and code.isdigit() for code in codes
+        ):
+            return False
+    if set(a["locations"]) != set(b["locations"]):
+        return False
+    try:
+        times = [datetime.fromisoformat(item["issued"].replace("Z", "+00:00")) for item in (a, b)]
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return False
+    return all(t.tzinfo is not None for t in times) and int(times[0].timestamp() // 60) == int(times[1].timestamp() // 60)
+
+
 def _prefer_nws(alerts):
-    """Drop radio alerts that NWS also reports (same event), keeping NWS wording."""
-    nws_events = {a["event"].lower() for a in alerts if a["source"] == NWS_SOURCE and a["event"]}
-    return [a for a in alerts if a["source"] == NWS_SOURCE or not a["event"] or a["event"].lower() not in nws_events]
+    nws = [a for a in alerts if a["source"] == NWS_SOURCE]
+    return [a for a in alerts if not any(_same_warning(a, other) for other in nws)]
 
 
 def load_active_alert_headlines(now: datetime = None):
-    """Set of active alert headlines (one per event across sources), or None if unreadable."""
+    """Set of active alert headlines (matching radio and internet reports combined), or None if unreadable."""
     alerts, _ = load_active_alerts(now)
     if alerts is None:
         return None
@@ -213,7 +233,7 @@ def handle_new_alert_broadcast(now: datetime = None) -> None:
 
     The set of already-sent headlines is saved in dispatcher_state, so a restart
     or reboot does not re-send alerts everyone already received. When NWS and NOAA
-    Weather Radio report the same event, whichever arrives first is sent and the
+    Weather Radio match on event, area and issue minute, whichever arrives first is sent and the
     other is recorded as sent without broadcasting it again.
     """
     alerts, nws_readable = load_active_alerts(now)
@@ -230,10 +250,8 @@ def handle_new_alert_broadcast(now: datetime = None) -> None:
         for alert in ordered:
             if alert["headline"] in sent:
                 continue
-            event = alert["event"].lower()
-            duplicate = bool(event) and any(
-                other["headline"] in sent and other["source"] != alert["source"] and other["event"].lower() == event
-                for other in alerts
+            duplicate = any(
+                other["headline"] in sent and _same_warning(alert, other) for other in alerts
             )
             (suppressed if duplicate else to_send).append(alert)
             sent.add(alert["headline"])

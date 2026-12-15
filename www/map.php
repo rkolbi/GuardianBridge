@@ -600,7 +600,7 @@ if (($_GET['view'] ?? '') === 'report') {
     $resp_rows = $report['responses'] ?? [];
     $order = ['help' => 0, 'pending' => 1, 'ok' => 2];
     usort($resp_rows, function ($a, $b) use ($order) { return ($order[$a['status']] ?? 3) <=> ($order[$b['status']] ?? 3); });
-    $counts = ['ok' => 0, 'help' => 0, 'pending' => 0];
+    $counts = ['ok' => 0, 'resolved' => 0, 'help' => 0, 'pending' => 0];
     foreach ($resp_rows as $r) { $counts[$r['status']] = ($counts[$r['status']] ?? 0) + 1; }
 ?>
 <h1>Welfare Check Report #<?= intval($report['id']) ?></h1>
@@ -610,7 +610,7 @@ if (($_GET['view'] ?? '') === 'report') {
   <tr><td class="k">Started</td><td><?= $h($fmt($report['started_at']) . ' by ' . $report['started_by']) ?></td></tr>
   <tr><td class="k">Closed</td><td><?= !empty($report['closed_at']) ? $h($fmt($report['closed_at']) . ' by ' . ($report['closed_by'] ?? '')) : '<strong>STILL OPEN</strong>' ?></td></tr>
   <tr><td class="k">Message sent</td><td><?= $h($report['message']) ?></td></tr>
-  <tr><td class="k">Result</td><td><span class="help"><?= $counts['help'] ?> need help</span>, <?= $counts['pending'] ?> no answer, <?= $counts['ok'] ?> OK (<?= count($resp_rows) ?> asked)</td></tr>
+  <tr><td class="k">Result</td><td><span class="help"><?= $counts['help'] ?> need help</span>, <?= $counts['pending'] ?> no answer, <?= $counts['ok'] ?> OK, <?= $counts['resolved'] ?> resolved (<?= count($resp_rows) ?> asked)</td></tr>
 </table>
 <h2>People</h2>
 <table><tr><th>Status</th><th>Person</th><th>Phone</th><th>Address</th><th>Answered</th><th>Last heard</th><th>Last known location</th></tr>
@@ -619,7 +619,8 @@ if (($_GET['view'] ?? '') === 'report') {
     $loc = (isset($ns['latitude'], $ns['longitude']) && is_numeric($ns['latitude'])) ? sprintf('%.5f, %.5f', $ns['latitude'], $ns['longitude']) : '—';
 ?>
   <tr<?= $r['status'] === 'help' ? ' class="help"' : '' ?>>
-    <td><?= $h(['help' => 'NEEDS HELP', 'pending' => 'No answer', 'ok' => 'OK'][$r['status']] ?? $r['status']) ?></td>
+    <td><?= $h(['resolved' => 'HELP RESOLVED', 'help' => 'NEEDS HELP', 'pending' => 'No answer', 'ok' => 'OK'][$r['status']] ?? $r['status']) ?>
+        <?php if (!empty($r['resolved_at'])): ?><?= $h($fmt($r['resolved_at']) . ' by ' . $r['resolved_by']) ?><?php endif; ?></td>
     <td><?= $h($person($nid)) ?></td><td><?= $h($s['phone_1'] ?? '') ?></td><td><?= $h($addr($s['address'] ?? '')) ?></td>
     <td><?= $h($r['responded_at'] ? $fmt($r['responded_at']) : '—') ?></td>
     <td><?= $h(isset($ns['lastHeard']) && is_numeric($ns['lastHeard']) ? $fmt($ns['lastHeard']) : '—') ?></td><td><?= $h($loc) ?></td>

@@ -31,6 +31,13 @@ INCLUDE_PATHS = [
     "weather_fetcher.py",
     "map_tile_downloader.py",
     "SAME_parser.py",
+    "noaa_same_receiver.py",
+    "noaa_audio.py",
+    "nwr_stations.py",
+    "nwr_stations.json",
+    "gb_locks.py",
+    "requirements-lock.txt",
+    "tests",
     "gb_db.py",
 ]
 EXCLUDE_DIR_NAMES = {"data", "AutoBackUp", "__pycache__", ".pytest_cache", ".git", ".idea", ".vscode"}
@@ -107,6 +114,17 @@ def main() -> int:
             rel = abs_path.relative_to(base_dir)
             tar.add(str(abs_path), arcname=str(Path("GuardianBridge") / rel))
 
+    # Hash the actual archived bytes, even if the source changed during packaging.
+    checksums = {}
+    with tarfile.open(artifact_path, "r:gz") as archive:
+        for member in archive:
+            if not member.isfile():
+                raise ValueError(f"Unexpected non-file release entry: {member.name}")
+            digest = hashlib.sha256()
+            with archive.extractfile(member) as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            checksums[str(Path(member.name).relative_to("GuardianBridge"))] = digest.hexdigest()
     artifact_sha = _sha256_file(artifact_path)
     sha_path.write_text(f"{artifact_sha}  {artifact_path.name}\n", encoding="utf-8")
 
@@ -116,6 +134,7 @@ def main() -> int:
         "artifact": artifact_path.name,
         "artifact_sha256": artifact_sha,
         "file_count": len(files),
+        "file_sha256": checksums,
         "files": [str(p.relative_to(base_dir)) for p in files],
     }
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")

@@ -6,6 +6,7 @@
                          <div class="flex items-center gap-4">
                             <form method="POST" id="admin-clear-sos-form" class="inline-block">
                                 <input type="hidden" name="action" value="admin_clear_sos">
+                                <input type="hidden" name="incident_id" value="">
                                 <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token) ?>">
                                 <input type="hidden" name="node_id" value="">
                                 <button type="submit" class="btn btn-secondary" disabled title="No active SOS detected.">Admin Clear Active SOS</button>

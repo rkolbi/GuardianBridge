@@ -60,6 +60,35 @@ class SameDecoderTests(unittest.TestCase):
         self.assertEqual(self.r.strongest_station(csv), 162.500)
         self.assertIsNone(self.r.strongest_station(""))
 
+    def test_repeated_header_recovers_after_write_failure(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.multiple(
+            self.r.settings, SAME_ALERTS_FILE=os.path.join(d, "a.json"),
+            SAME_RECEIVER_STATUS_FILE=os.path.join(d, "s.json"), SAME_FIPS_CODES=[]
+        ):
+            rec = self.r.Receiver()
+            line = datetime.now(timezone.utc).strftime("ZCZC-WXR-TOR-019163+0100-%j%H%M-KDVN/NWS-")
+            with mock.patch.object(self.r.os, "replace", side_effect=OSError("write failed")):
+                with self.assertRaises(OSError):
+                    rec.handle_line(line)
+            self.assertEqual(rec.store.alerts, [])
+            self.assertIsNotNone(rec.handle_line(line))
+            self.assertIsNone(rec.handle_line(line))
+            self.assertEqual(len(json.loads(Path(rec.store.path).read_text())), 1)
+
+    def test_decoder_launch_failure_reaps_tuner(self):
+        rec = self.r.Receiver.__new__(self.r.Receiver)
+        rec.audio = rec.signal = None
+        rec.status = mock.Mock()
+        tuner = mock.Mock()
+        tuner.poll.return_value = None
+        tuner.wait.side_effect = [subprocess.TimeoutExpired("rtl_fm", 5), 0]
+        with mock.patch.object(subprocess, "Popen", side_effect=[tuner, OSError("decoder unavailable")]):
+            rec.listen(162.525, config=dict(enabled=True, mode="manual", frequency=162.525, gain="", ppm=""))
+        tuner.terminate.assert_called_once()
+        tuner.kill.assert_called_once()
+        self.assertEqual(tuner.wait.call_count, 2)
+        tuner.stdout.close.assert_called_once()
+
     def test_receiver_dedupes_and_filters(self):
         with tempfile.TemporaryDirectory() as d:
             with mock.patch.multiple(
@@ -125,16 +154,57 @@ class ResilienceTests(tr.DispatcherReviewTests):
         self.assertEqual(len(sent), 1)
         self.assertIn("NOAA Weather Radio", sent[0])
 
+    def test_retry_journal_failure_rolls_back_entire_batch(self):
+        for text in ("first", "second"):
+            self.msg._queue_failed_dm("!u", text, {"priority": True})
+        original = self.gb_db.journal_outgoing_mesh
+
+        def fail_second(payload, *args):
+            if payload["text"] == "second":
+                raise sqlite3.OperationalError("disk full")
+            return original(payload, *args)
+
+        with mock.patch.object(self.gb_db, "journal_outgoing_mesh", side_effect=fail_second):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.msg.retry_queued_messages_for_node("!u")
+        self.assertEqual(len(self.gb_db.fetch_failed_dm_for_node("!u")), 2)
+        self.assertEqual(self.gb_db.load_outgoing_mesh(), [])
+        self.assertTrue(self.core.send_priority_queue.empty())
+        self.assertIn("!u", self.core.pending_dm_nodes)
+        self.msg.retry_queued_messages_for_node("!u")
+        self.assertEqual(self.gb_db.fetch_failed_dm_for_node("!u"), [])
+        self.assertEqual(len(self.gb_db.load_outgoing_mesh()), 2)
+        self.assertEqual(self.core.send_priority_queue.qsize(), 2)
+
+    def test_different_or_unknown_areas_and_issue_times_are_delivered(self):
+        sent = []
+        self._patch(self.weather, "_broadcast_to_subscribers_with_optional_wait_warning",
+                    lambda m, k, **kw: sent.append(m))
+        common = dict(event="Tornado Warning", expires=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat())
+        self._write(self.settings.WEATHER_ALERTS_FILE, [
+            dict(common, headline="Internet", locations=["019163"], sent="2026-12-11T10:30:42Z")
+        ])
+        self._write(self.settings.SAME_ALERTS_FILE, [
+            dict(common, headline="Different county", locations=["019139"], issued="2026-12-11T10:30:00Z"),
+            dict(common, headline="New warning", locations=["019163"], issued="2026-12-11T10:35:00Z"),
+            dict(common, headline="Missing details"),
+            dict(common, headline="Same warning", locations=["019163"], issued="2026-12-11T10:30:00Z"),
+        ])
+        self.weather.handle_new_alert_broadcast()
+        self.assertEqual(len(sent), 4)
+        self.assertEqual(self.weather.load_active_alert_headlines(),
+                         {"Internet", "Different county", "New warning", "Missing details"})
+
     def test_same_event_from_both_sources_sent_once(self):
         sent = []
         self._patch(self.weather, "_broadcast_to_subscribers_with_optional_wait_warning", lambda m, k, **kw: sent.append(m))
         future = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
-        self._write(self.settings.SAME_ALERTS_FILE, [{"headline": "Tornado Warning (NOAA Weather Radio)", "event": "Tornado Warning", "expires": future}])
+        self._write(self.settings.SAME_ALERTS_FILE, [{"headline": "Tornado Warning (NOAA Weather Radio)", "event": "Tornado Warning", "expires": future, "locations": ["019163"], "issued": "2026-12-11T10:30:00Z"}])
         self._write(self.settings.WEATHER_ALERTS_FILE, [])
         self.weather.handle_new_alert_broadcast()
         self.assertEqual(len(sent), 1)
         # NWS later reports the same event with its own wording: not repeated.
-        self._write(self.settings.WEATHER_ALERTS_FILE, [{"headline": "Tornado Warning issued for Scott County", "event": "Tornado Warning", "expires": future}])
+        self._write(self.settings.WEATHER_ALERTS_FILE, [{"headline": "Tornado Warning issued for Scott County", "event": "Tornado Warning", "expires": future, "locations": ["019163"], "issued": "2026-12-11T10:30:00Z"}])
         self.weather.handle_new_alert_broadcast()
         self.assertEqual(len(sent), 1)
         # Reminders list the event once, in NWS wording.
@@ -144,8 +214,8 @@ class ResilienceTests(tr.DispatcherReviewTests):
         sent = []
         self._patch(self.weather, "_broadcast_to_subscribers_with_optional_wait_warning", lambda m, k, **kw: sent.append(m))
         future = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
-        self._write(self.settings.SAME_ALERTS_FILE, [{"headline": "Flash Flood Warning (NOAA Weather Radio)", "event": "Flash Flood Warning", "expires": future}])
-        self._write(self.settings.WEATHER_ALERTS_FILE, [{"headline": "Flash Flood Warning for Rock River", "event": "Flash Flood Warning", "expires": future}])
+        self._write(self.settings.SAME_ALERTS_FILE, [{"headline": "Flash Flood Warning (NOAA Weather Radio)", "event": "Flash Flood Warning", "expires": future, "locations": ["019163"], "issued": "2026-12-11T10:30:00Z"}])
+        self._write(self.settings.WEATHER_ALERTS_FILE, [{"headline": "Flash Flood Warning for Rock River", "event": "Flash Flood Warning", "expires": future, "locations": ["019163"], "issued": "2026-12-11T10:30:00Z"}])
         self.weather.handle_new_alert_broadcast()
         self.assertEqual(len(sent), 1)
         self.assertIn("Rock River", sent[0])

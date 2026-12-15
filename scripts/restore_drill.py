@@ -156,6 +156,12 @@ def run(db_path, backup_dir, drive_dir, result_path, interval_hours):
         if drive_dir and Path(drive_dir).is_dir():
             problems.extend(f"backup drive: {p}" for p in check_drive_extras(Path(drive_dir)))
     data = {"at": started, "ok": not problems, "problems": problems, "warnings": warnings, "checks": checks}
+    try:
+        previous = json.loads(Path(result_path).read_text())
+        last = previous.get("last_success") or (previous.get("at") if previous.get("ok") else None)
+    except (OSError, ValueError, AttributeError):
+        last = None
+    data["last_success"] = started if data["ok"] else last
     write_result(result_path, data)
     return data
 

@@ -3,7 +3,7 @@ import re
 import time
 from datetime import datetime
 from queue import Empty
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 import meshtastic
 
@@ -102,6 +102,12 @@ def _enqueue_one(text: str, kwargs: Dict[str, Any]) -> None:
     kwargs["_queued_at"] = time.time()
     kwargs["_paced_mark"] = core.paced_seconds()  # see core.paced_seconds: pacing is not "waiting"
     kwargs["_warn_queue_wait"] = warn_queue_wait
+    batch = kwargs.pop("_retry_batch", None)
+    if batch is not None:
+        # Propagate any failure so the retry transaction rolls back, including earlier parts.
+        kwargs["_journal_id"] = gb_db.journal_outgoing_mesh(kwargs, priority, kwargs["_queued_at"])
+        batch.append(kwargs)
+        return
     try:
         # Journal first, so the message survives a dispatcher restart before it is sent.
         kwargs["_journal_id"] = gb_db.journal_outgoing_mesh(kwargs, priority, kwargs["_queued_at"])
@@ -126,7 +132,7 @@ def send_probe(node_id: str) -> None:
     )
 
 
-def _queue_failed_dm(destination_id, text, meta=None) -> None:
+def _queue_failed_dm(destination_id, text, meta=None, journal_id=None) -> None:
     """Keep an undelivered DM for when the node is next heard.
 
     meta carries what earlier tries knew: first_queued (kept, so the message still expires
@@ -137,29 +143,34 @@ def _queue_failed_dm(destination_id, text, meta=None) -> None:
     if attempts >= FAILED_DM_MAX_ATTEMPTS:
         logging.warning(f"Giving up on DM to {destination_id} after {attempts} retries: '{str(text)[:60]}'")
         core.record_delivery_result("gave_up")
+        _forget_journaled(journal_id)
         return
-    try:
-        with core.dm_queue_lock:
-            if gb_db.failed_dm_exists(destination_id, text):
-                # The same text is already waiting (e.g. an alert and its resend): keep one copy.
-                logging.info(f"DM to {destination_id} is already queued for retry; not adding a duplicate.")
+    scope = meta.get("scope")
+    with core.dm_queue_lock:
+        # An insert or commit failure must leave the original journal row intact.
+        with gb_db.retry_transfer():
+            # A duplicate NAK after confirmation or timeout must not recreate this attempt.
+            if journal_id is not None and not gb_db.journal_contains(journal_id):
                 return
-            logging.warning(f"Queuing DM to {destination_id} for retry when the node is next heard.")
-            gb_db.add_failed_dm(
-                {
+            current = gb_db.mesh_message_current(scope, destination_id)
+            if current and not gb_db.failed_dm_exists(destination_id, text, scope):
+                gb_db.add_failed_dm({
                     "destination_id": destination_id,
                     "text": text,
                     "timestamp": meta.get("first_queued") or datetime.now(core.local_tz).isoformat(),
                     "attempts": attempts,
                     "priority": bool(meta.get("priority")),
-                }
-            )
-        with core.pending_dm_lock:
-            core.pending_dm_nodes.add(destination_id)
-    except Exception as e:
-        logging.error(f"Could not queue failed DM to {destination_id}: {e}", exc_info=True)
+                    "scope": scope,
+                })
+            if journal_id is not None:
+                gb_db.delete_outgoing_mesh(journal_id)
+        if current:
+            with core.pending_dm_lock:
+                core.pending_dm_nodes.add(destination_id)
 
 
+# Pacing is a channel wait, not a delivery deadline. Allow for slow radios and relays.
+ACK_TIMEOUT_SECONDS = 180
 JOURNAL_MAX_AGE_SECONDS = 12 * 3600          # messages that are retried until delivered
 JOURNAL_ROUTINE_MAX_AGE_SECONDS = 3600       # routine messages (weather) are stale after an hour
 
@@ -183,10 +194,15 @@ def restore_journaled_messages() -> int:
                 pass
             dropped += 1
             continue
+        if row.get("ack_deadline") is not None:
+            # The delivery worker handles timeouts across restarts without immediate replay.
+            continue
         payload["_journal_id"] = row["id"]
         payload["_warn_queue_wait"] = False
         (core.send_priority_queue if row["priority"] else core.send_queue).put(payload)
         restored += 1
+    if dropped:
+        core.record_delivery_result("expired", dropped)
     if restored or dropped:
         logging.warning(f"Restored {restored} unsent message(s) from before the restart; dropped {dropped} stale.")
     return restored
@@ -219,6 +235,7 @@ def prune_failed_dms(now=None) -> int:
     """Periodic: drop queued DMs for nodes that have not been heard since they expired."""
     removed = gb_db.prune_failed_dm(FAILED_DM_MAX_AGE_SECONDS)
     if removed:
+        core.record_delivery_result("expired", removed)
         logging.info(f"Dropped {removed} queued DM(s) older than {FAILED_DM_MAX_AGE_SECONDS // 3600}h (node not heard).")
         load_pending_dm_nodes()
     return removed
@@ -261,9 +278,22 @@ def _make_delivery_callback(destination_id, text, retry_on_fail, wait_seq=None):
     return onAckNak
 
 
-def _radio_send(kwargs: Dict[str, Any], retry_on_fail, wait_seq=None) -> bool:
+class ScopeCheckError(Exception):
+    """A storage error, separate from radio failures."""
+
+
+def _radio_send(kwargs: Dict[str, Any], retry_on_fail, wait_seq=None) -> Optional[bool]:
     with core.radio_io_lock:  # never in the middle of a radio settings change
-        return _radio_send_locked(kwargs, retry_on_fail, wait_seq)
+        scope = kwargs.pop("_scope", None)
+        if not scope:
+            return _radio_send_locked(kwargs, retry_on_fail, wait_seq)
+        with core.mesh_scope_lock:
+            try:
+                if not gb_db.mesh_message_current(scope, kwargs.get("destinationId")):
+                    return None  # cancelled while waiting, no radio or chat log entry
+            except Exception as exc:
+                raise ScopeCheckError(scope) from exc
+            return _radio_send_locked(kwargs, retry_on_fail, wait_seq)
 
 
 def _radio_send_locked(kwargs: Dict[str, Any], retry_on_fail, wait_seq=None) -> bool:
@@ -292,6 +322,12 @@ def _radio_send_locked(kwargs: Dict[str, Any], retry_on_fail, wait_seq=None) -> 
         except Exception:
             text_port = None
         if text_port is not None:
+            if isinstance(retry_on_fail, dict) and retry_on_fail.get("journal_id") is not None:
+                # Persist before submission: the reader may report an ACK synchronously.
+                try:
+                    gb_db.mark_awaiting_ack(retry_on_fail["journal_id"], time.time() + ACK_TIMEOUT_SECONDS)
+                except Exception:
+                    logging.exception("Could not persist ACK deadline; retaining journal for recovery")
             iface.sendData(
                 str(kwargs["text"]).encode("utf-8"),
                 destinationId=destination_id,
@@ -359,27 +395,49 @@ def process_delivery_events(now=None) -> None:
         try:
             result, destination_id, text, retry_on_fail, error_reason = core.delivery_events.get_nowait()
         except Empty:
-            return
-        core.record_delivery_result(result)
+            break
+        meta = retry_on_fail if isinstance(retry_on_fail, dict) else {}
+        jid = meta.get("journal_id")
         if result == "delivered" and destination_id:
             # The destination itself confirmed: it is reachable right now.
             with core.node_last_heard_cache_lock:
                 core.node_last_heard_cache[destination_id] = time.time()
             # An earlier try of the same text that was reported as failed has arrived after all.
             try:
-                with core.dm_queue_lock:
-                    removed = gb_db.delete_failed_dm_matching(destination_id, text)
+                with core.dm_queue_lock, gb_db.retry_transfer():
+                    if jid is not None:
+                        gb_db.delete_outgoing_mesh(jid)
+                    removed = gb_db.delete_failed_dm_matching(destination_id, text, meta.get("scope"))
                 if removed:
                     logging.info(f"DM to {destination_id} confirmed; dropped {removed} queued retry copy(ies).")
             except Exception as e:
-                logging.error(f"Could not drop delivered DM from the retry queue: {e}")
+                logging.error(f"Could not commit delivery confirmation: {e}")
+                core.delivery_events.put((result, destination_id, text, retry_on_fail, error_reason))
+                return
         if result in ("delivered", "implicit"):
             # Our radio received the ACK (or heard a neighbour relay our packet): its receiver works.
             core.note_radio_rx()
         if result == "failed":
             logging.warning(f"DM to {destination_id} was not delivered ({error_reason}).")
             if retry_on_fail:
-                _queue_failed_dm(destination_id, text, retry_on_fail if isinstance(retry_on_fail, dict) else None)
+                try:
+                    _queue_failed_dm(destination_id, text, meta, jid)
+                except Exception:
+                    logging.exception("Could not persist failed DM, retrying on next delivery cycle")
+                    core.delivery_events.put((result, destination_id, text, retry_on_fail, error_reason))
+                    return
+
+        core.record_delivery_result(result)
+
+    # Drain confirmations before expiring attempts, including those from a previous process.
+    for jid, payload in gb_db.expired_mesh_acks(time.time()):
+        _queue_failed_dm(payload["destinationId"], payload["text"], {
+            "scope": payload.get("_scope"),
+            "priority": payload.get("_priority"),
+            "attempts": payload.get("_attempts", 0),
+            "first_queued": payload.get("_first_queued"),
+        }, jid)
+        core.record_delivery_result("timed_out")
 
 
 def sender_thread_worker() -> None:
@@ -392,13 +450,7 @@ def sender_thread_worker() -> None:
                 if core.send_priority_queue.empty() and core.send_queue.empty():
                     break
                 continue
-            journal_id = kwargs.pop("_journal_id", None)
-            try:
-                consecutive_radio_failures = _send_one(kwargs, consecutive_radio_failures)
-            finally:
-                # Handled (sent, or moved to the failed-DM queue): do not resend after a restart.
-                # If the process dies mid-send, the entry stays and the message is sent again.
-                _forget_journaled(journal_id)
+            consecutive_radio_failures = _send_one(kwargs, consecutive_radio_failures)
             core.beat("sender")
         except Exception as e:
             logging.error(f"Error in sender thread: {e}", exc_info=True)
@@ -419,11 +471,14 @@ def _is_message_error(e: Exception) -> bool:
 
 def _send_one(kwargs: Dict[str, Any], consecutive_radio_failures: int) -> int:
     """Send one queued message. Returns the updated count of consecutive radio I/O failures."""
+    journal_id = kwargs.pop("_journal_id", None)
     queued_at = kwargs.pop("_queued_at", None)
     paced_mark = kwargs.pop("_paced_mark", None)  # never passed on to the radio library
     warn_queue_wait = bool(kwargs.pop("_warn_queue_wait", True))
     retry_on_fail = bool(kwargs.pop("_retry_on_fail", True))
     retry_meta = {
+        "scope": kwargs.get("_scope"),
+        "journal_id": journal_id,
         "priority": bool(kwargs.pop("_priority", False)),
         "first_queued": kwargs.pop("_first_queued", None),
         "attempts": int(kwargs.pop("_attempts", 0) or 0),
@@ -455,26 +510,36 @@ def _send_one(kwargs: Dict[str, Any], consecutive_radio_failures: int) -> int:
     if core.iface:
         try:
             wait_seq = _next_wait_seq()
-            tracked = bool(_radio_send(kwargs, retry_meta if retry_on_fail else False, wait_seq))
+            tracked = _radio_send(kwargs, retry_meta if retry_on_fail else False, wait_seq)
+            if tracked is None:
+                _forget_journaled(journal_id)
+                return consecutive_radio_failures
             consecutive_radio_failures = 0
             logging.info(f"Sent: '{text}' -> {destination_id or 'Broadcast'}")
+        except ScopeCheckError:
+            raise
         except Exception as e:
             is_radio_io_error = not _is_message_error(e)
             if is_radio_io_error:
                 logging.error(f"Radio I/O error sending message to {destination_id or 'Broadcast'}: {e}", exc_info=True)
             else:
                 logging.warning(f"Failed to send message to {destination_id or 'Broadcast'}: {e}.")
+            core.record_delivery_result("failed")
             # A message the radio refuses as too big would be refused again: do not retry it.
             if destination_id and retry_on_fail and "too big" not in str(e).lower():
-                _queue_failed_dm(destination_id, text, retry_meta)
+                _queue_failed_dm(destination_id, text, retry_meta, journal_id)
+                journal_id = None
             if is_radio_io_error:
                 consecutive_radio_failures += 1
                 if consecutive_radio_failures >= max(1, int(getattr(settings, "RADIO_MAX_CONSECUTIVE_SEND_FAILURES", 5))):
                     core.fatal_radio_failure(f"{consecutive_radio_failures} consecutive send failures: {e}")
     elif destination_id and retry_on_fail:
         # Radio not available: keep direct messages for delivery once the node is heard again.
-        _queue_failed_dm(destination_id, text, retry_meta)
+        _queue_failed_dm(destination_id, text, retry_meta, journal_id)
+        journal_id = None
 
+    if not (tracked and retry_on_fail):
+        _forget_journaled(journal_id)
     # Chat logging is best-effort and happens after sending: a DB problem must never stop a message.
     if not suppress_log:
         try:
@@ -499,6 +564,7 @@ def broadcast_to_subscribers(
     warn_queue_wait: bool = True,
     retry_on_fail: bool = True,
     exclude=None,
+    scope=None,
 ) -> None:
     """exclude: node ids that must not get this message (e.g. members who sent SUPPRESS)."""
     exclude = set(exclude or ())
@@ -515,6 +581,7 @@ def broadcast_to_subscribers(
                 priority=priority,
                 warn_queue_wait=warn_queue_wait,
                 retry_on_fail=retry_on_fail,
+                _scope=scope,
             )
 
 
@@ -540,38 +607,45 @@ def _retry_due(msg: Dict[str, Any], now: float) -> bool:
 
 def retry_queued_messages_for_node(node_id: str) -> None:
     now = time.time()
+    batch = []
     with core.dm_queue_lock:
-        queued = gb_db.fetch_failed_dm_for_node(node_id)
-        messages_for_node, waiting = [], []
-        seen_texts = set()
-        duplicate_ids = []
-        for msg in queued:
-            if msg.get("text") in seen_texts:
-                duplicate_ids.append(msg.get("id"))  # same text queued twice: send it once
-                continue
-            seen_texts.add(msg.get("text"))
-            (messages_for_node if _retry_due(msg, now) else waiting).append(msg)
-        gb_db.delete_failed_dm([msg["id"] for msg in messages_for_node if "id" in msg] + [i for i in duplicate_ids if i])
-    with core.pending_dm_lock:
-        if not waiting:
-            core.pending_dm_nodes.discard(node_id)
-    if not messages_for_node:
-        return
-    fresh = [m for m in messages_for_node if _message_age_seconds(m) <= FAILED_DM_MAX_AGE_SECONDS]
-    dropped = len(messages_for_node) - len(fresh)
-    if dropped:
-        logging.info(f"Dropped {dropped} queued message(s) for {node_id} older than {FAILED_DM_MAX_AGE_SECONDS // 3600}h.")
-    if fresh:
-        logging.info(f"Node {node_id} is online. Retrying {len(fresh)} queued message(s).")
-    for msg in fresh:
-        send_meshtastic_message(
-            text=msg["text"],
-            destinationId=msg["destination_id"],
-            wantAck=True,
-            priority=bool(msg.get("priority")),  # SOS retries go ahead of routine traffic
-            _first_queued=msg.get("timestamp"),
-            _attempts=int(msg.get("attempts") or 0) + 1,
-        )
+        with gb_db.retry_transfer():
+            queued = gb_db.fetch_failed_dm_for_node(node_id)
+            messages_for_node, waiting = [], []
+            seen_texts = set()
+            discard_ids = []
+            for msg in queued:
+                key = (msg.get("scope"), msg.get("text"))
+                if key in seen_texts or not gb_db.mesh_message_current(msg.get("scope"), node_id):
+                    discard_ids.append(msg.get("id"))  # duplicate or retired incident
+                    continue
+                seen_texts.add(key)
+                (messages_for_node if _retry_due(msg, now) else waiting).append(msg)
+            gb_db.delete_failed_dm([msg["id"] for msg in messages_for_node if "id" in msg] + [i for i in discard_ids if i])
+            fresh = [m for m in messages_for_node if _message_age_seconds(m) <= FAILED_DM_MAX_AGE_SECONDS]
+            dropped = len(messages_for_node) - len(fresh)
+            if dropped:
+                core.record_delivery_result("expired", dropped)
+                logging.info(f"Dropped {dropped} queued message(s) for {node_id} older than {FAILED_DM_MAX_AGE_SECONDS // 3600}h.")
+            if fresh:
+                logging.info(f"Node {node_id} is online. Retrying {len(fresh)} queued message(s).")
+            for msg in fresh:
+                send_meshtastic_message(
+                    text=msg["text"],
+                    destinationId=msg["destination_id"],
+                    wantAck=True,
+                    _retry_batch=batch,
+                    _scope=msg.get("scope"),
+                    priority=bool(msg.get("priority")),  # SOS retries go ahead of routine traffic
+                    _first_queued=msg.get("timestamp"),
+                    _attempts=int(msg.get("attempts") or 0) + 1,
+                )
+        with core.pending_dm_lock:
+            if not waiting:
+                core.pending_dm_nodes.discard(node_id)
+    # A sender must never see a job whose journal transaction could still roll back.
+    for job in batch:
+        (core.send_priority_queue if job["_priority"] else core.send_queue).put(job)
 
 
 def _note_heard_fast(node_id: str, allow_retry: bool = True) -> bool:

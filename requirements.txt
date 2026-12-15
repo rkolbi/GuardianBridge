@@ -1,6 +1,6 @@
 beautifulsoup4==4.12.3
 imap-tools==1.11.0
-meshtastic==2.7.3
+meshtastic==2.7.11
 pypubsub==4.0.3
 python-dateutil==2.9.0.post0
 python-dotenv==1.0.1

@@ -1,157 +1,157 @@
-﻿# GuardianBridge Deployment Guide (Current 1.6)
+# Deploying GuardianBridge 1.6
 
-This document is the current deployment reference for GuardianBridge 1.6.
+**December 15, 2026** · [System guide](README.md) · [Operator runbook](OPERATOR_RUNBOOK.md) · [Rebuild](REBUILD.md)
 
-For full feature and operations documentation, use:
-- `/opt/GuardianBridge/README.md`
-- `/opt/GuardianBridge/Docs/ARCHITECTURE.md`
+For a running gateway, use **Upgrading an existing installation** below. Sections 1–7 describe a new Debian-style installation. The examples assume the service account `meshweather`, web group `www-data`, a reviewed source tree and a web document root of `/var/www`. Substitute the configured document root on other hosts.
+
+## Upgrading an existing installation
+
+1. Record the current service user, interpreter, settings, enabled units, web root and installed version. Check the dispatcher heartbeat, radio state and firmware update status.
+2. Arrange a maintenance window. Check for active SOS incidents or drills, an open welfare check, unsent radio packets, pending receipts, retries, email and command jobs. Wait for them to finish. A preflight pass does not require zero pending work.
+3. Save a verified SQLite backup using MAP database maintenance or the backup tool. Keep private copies of the current source, deployed panel files, service configuration, radio settings and `.env`. Record the rollback paths.
+4. Validate the release in a separate checkout. Compare the archive to its trusted checksum and check the manifest’s `file_sha256` entries against extracted files under `GuardianBridge/`. The release package and a USB rebuild kit serve different purposes.
+5. Recheck queues immediately before the change. Pause scheduled writers and panel actions during the cutover. Install the reviewed code, scripts, help and matching web files. Preserve local settings, the database, backups, map tiles and unrelated sites. Use the configured service interpreter. Install updated dependencies before restarting.
+6. Restart `guardianbridge.service` during the agreed window. Restart the optional receiver only when its files or startup settings changed. Refresh open MAP and MOP tabs. Old clearance forms lack an incident ID and are rejected by the updated dispatcher.
+7. Complete section 8. After activation, record the installation time with `sudo -u meshweather touch /opt/GuardianBridge/data/deployment.ok`. The panels use the marker’s modification time. A routine restart leaves it unchanged. Resume scheduled jobs and confirm that the queues are draining.
+
+### Database changes
+
+The December 15 revision uses the existing 1.6 version label. Initialization adds nullable `outgoing_mesh.ack_deadline`, `welfare_responses.resolved_at` and `welfare_responses.resolved_by`, plus the `idx_mesh_deadline` index. Existing rows are retained. Old messages without a scope cannot be tied reliably to an incident. Review pending work before upgrading.
+
+Use these read-only checks before and after a change. Check the panel’s in-memory queues and service health as well.
+
+```bash
+cd /opt/GuardianBridge
+systemctl show guardianbridge.service -p User -p ExecStart -p ActiveState
+sqlite3 -readonly data/guardianbridge.db <<'SQL'
+SELECT 'active SOS', count(*) FROM sos_log WHERE active = 1;
+SELECT 'open welfare', count(*) FROM welfare_checks WHERE closed_at IS NULL;
+SELECT 'radio journal', count(*) FROM outgoing_mesh;
+SELECT 'retry', count(*) FROM failed_dm_queue;
+SELECT 'email', count(*) FROM outgoing_emails;
+SELECT 'commands', count(*) FROM command_jobs WHERE status NOT IN ('succeeded','failed');
+SQL
+```
+
+If an older installation lacks a table, reconcile its queue format before continuing. If activation fails, keep a copy of the current database and logs. Revert the matched code and web files together. Restoring an older database can lose new records or replay older messages. Follow [runbook section 8](OPERATOR_RUNBOOK.md) for a separate database recovery decision.
 
 ## 1. Prerequisites
 
-- Linux host (Debian/Raspberry Pi OS recommended)
-- Python 3.9+
-- Meshtastic radio connected via USB
-- Apache or Nginx with PHP and SQLite support
-- `php-sqlite3` package installed
+Install Git, Python with virtual environments, SQLite CLI, PHP with SQLite, a configured web server and USB access for the Meshtastic device. The supplied service files use `meshweather`. On a clean host with Apache, a typical starting point is:
+
+```bash
+sudo apt install git python3 python3-venv sqlite3 apache2 libapache2-mod-php php-sqlite3
+id meshweather || sudo useradd --system --create-home --user-group meshweather
+sudo usermod -a -G dialout,www-data meshweather
+```
 
 ## 2. Install GuardianBridge
 
+From a clean, reviewed checkout, confirm the target is new before copying. Use the dedicated virtual environment for the service and helpers. Keep the existing interpreter on an upgrade unless you have tested the replacement.
+
 ```bash
-git clone <repo-url> ~/guardian-bridge
-sudo mv ~/guardian-bridge /opt/GuardianBridge
-sudo mkdir -p /opt/GuardianBridge/data
-sudo chown -R <app_user>:<app_group> /opt/GuardianBridge
+test -f meshtastic_dispatcher.py && test ! -e /opt/GuardianBridge || exit 1
+sudo cp -a . /opt/GuardianBridge
 cd /opt/GuardianBridge
-pip3 install -r requirements.txt
+sudo python3 -m venv .venv
+sudo .venv/bin/python -m pip install -r requirements-lock.txt
 ```
 
-## 3. Configure Environment
+## 3. Configure the environment
+
+For a new installation create the settings file once. Preserve an existing `.env`. Add `ADMIN_USERNAME` and `ADMIN_PASSWORD_HASH` if absent from the example. Enter the generated hash as a single literal value. Configure location, weather, optional SMTP/IMAP and admin notifications. Avoid putting a real password in command history.
 
 ```bash
-cp .env.example .env
-nano .env
+test -e .env || sudo install -o meshweather -g www-data -m 0660 .env.example .env
+read -rs -p 'New MAP password: ' GB_PASSWORD
+printf '\n'
+printf '%s' "$GB_PASSWORD" | php -r 'echo password_hash(stream_get_contents(STDIN), PASSWORD_DEFAULT), PHP_EOL;'
+unset GB_PASSWORD
+sudoedit /opt/GuardianBridge/.env
 ```
 
-Set at minimum:
-- `ADMIN_USERNAME`
-- `ADMIN_PASSWORD_HASH`
-- email/IMAP/SMTP settings
-- GPS and broadcast settings
+## 4. Deploy the web files
 
-Generate admin hash:
-```bash
-php -r "echo password_hash('YourPassword', PASSWORD_DEFAULT) . PHP_EOL;"
-```
-
-## 4. Deploy Web Files
+Check the web server’s document root first. Keep the panel entry points, PHP helpers and `map-items` together. Copy the contents of the asset directory to avoid an accidental nested `map-items/map-items` directory.
 
 ```bash
-sudo cp /opt/GuardianBridge/www/map.php /var/www/html/map.php
-sudo cp /opt/GuardianBridge/www/mop.php /var/www/html/mop.php
-sudo cp /opt/GuardianBridge/www/db.php /var/www/html/db.php
-sudo cp -r /opt/GuardianBridge/www/map-items /var/www/html/map-items
-sudo ln -sf /var/www/html/map.php /var/www/html/index.php
+cd /opt/GuardianBridge
+WEB_ROOT=/var/www
+sudo install -d "$WEB_ROOT/map-items"
+sudo install -m 0644 www/map.php www/mop.php www/db.php www/gb_session.php www/gb_login_guard.php "$WEB_ROOT/"
+sudo cp -R www/map-items/. "$WEB_ROOT/map-items/"
+sudo install -d -o www-data -g www-data -m 0700 /var/lib/guardianbridge /var/lib/guardianbridge/sessions
 ```
 
-## 5. Permissions (Critical)
+MAP loads `/opt/GuardianBridge/Docs/help_about.html` directly. Keep that file readable by the web server. Leave the site’s existing index and unrelated files in place.
 
-GuardianBridge uses SQLite WAL mode. The DB file and DB directory must be writable by both the dispatcher user and web server group.
+## 5. Shared storage and permissions
 
-Recommended baseline:
+The dispatcher and PHP need write access to the SQLite directory for WAL files. MAP saves settings by replacing `.env` in the project directory. Its web group therefore needs access to that directory. Scope permission changes to the required paths and preserve the virtual environment’s executable bits.
+
 ```bash
-sudo usermod -a -G www-data <app_user>
-sudo chown -R <app_user>:www-data /opt/GuardianBridge
-sudo find /opt/GuardianBridge -type d -exec chmod 2775 {} \;
-sudo find /opt/GuardianBridge -type f -exec chmod 664 {} \;
-# Settings: the web server group must read AND write .env (MAP > Settings saves it).
-sudo chmod 660 /opt/GuardianBridge/.env
-# Member data (database, contact details): closed to other local accounts.
-sudo chmod 2770 /opt/GuardianBridge/data
+cd /opt/GuardianBridge
+sudo chown meshweather:www-data .
+sudo chmod 2775 .
+sudo install -d -o meshweather -g www-data -m 2770 data AutoBackUp
+sudo chown meshweather:www-data .env
+sudo chmod 0660 .env
 ```
 
-MAP saves settings by writing a new `.env` next to the old one and swapping it in (a power
-cut can never leave a half-written file), so the web server group also needs write access to
-`/opt/GuardianBridge` itself (the `2775` above). After a save, `.env` belongs to `www-data`;
-that is expected. Do not make `data/` readable by others again: the folder's `2770` is what
-keeps other local accounts out, whatever the files' own permissions are.
+Check the service account’s access to the radio and the web user’s access to the database after initialization. Apply group changes to new sessions before testing. Never place `.env`, `data/` or backup directories under the document root.
 
-After group changes, log out/in or reboot.
-Do not run weather/email cron jobs as `root`; those jobs must run as `<app_user>` to avoid SQLite readonly write failures.
+## 6. Configure systemd
 
-## 6. Create Service
-
-`/etc/systemd/system/guardianbridge.service`:
+Create `/etc/systemd/system/guardianbridge.service` for a new installation.
 
 ```ini
 [Unit]
-Description=GuardianBridge System
+Description=GuardianBridge dispatcher
 After=network.target
 
 [Service]
 Type=simple
-User=<app_user>
-Group=<app_group>
+User=meshweather
+Group=meshweather
 WorkingDirectory=/opt/GuardianBridge
-ExecStart=/usr/bin/python3 /opt/GuardianBridge/meshtastic_dispatcher.py
+ExecStart=/opt/GuardianBridge/.venv/bin/python /opt/GuardianBridge/meshtastic_dispatcher.py
 UMask=0002
-Restart=on-failure
-RestartSec=10
+Restart=always
+RestartSec=5
 
 [Install]
 WantedBy=multi-user.target
 ```
 
-Enable/start:
-```bash
-sudo systemctl daemon-reload
-sudo systemctl enable guardianbridge.service
-sudo systemctl start guardianbridge.service
-```
-
-### Run from a pinned Python environment (recommended)
+Install the reliability and watchdog drop-ins. The two path units support panel requests for dispatcher restart and radio firmware updates. Review the account and paths in each service before enabling those features.
 
 ```bash
 cd /opt/GuardianBridge
-sudo python3 -m venv .venv
-sudo .venv/bin/pip install -r requirements-lock.txt
 sudo mkdir -p /etc/systemd/system/guardianbridge.service.d
-sudo cp scripts/systemd/guardianbridge-venv.conf /etc/systemd/system/guardianbridge.service.d/20-venv.conf
 sudo cp scripts/systemd/guardianbridge-reliability.conf /etc/systemd/system/guardianbridge.service.d/10-reliability.conf
 sudo cp scripts/systemd/guardianbridge-watchdog.conf /etc/systemd/system/guardianbridge.service.d/30-watchdog.conf
-sudo systemctl daemon-reload && sudo systemctl restart guardianbridge
-```
-Keep `.venv` owned by root so the service account cannot change its packages. Operators'
-day-to-day guide: `Docs/OPERATOR_RUNBOOK.md`.
-
-## 7. Cron Jobs
-
-Install cron entries for the same user that runs `guardianbridge.service`:
-```bash
-sudo -u <app_user> crontab -e
+sudo cp scripts/systemd/guardianbridge-{restart,radio-update}.{service,path} /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now guardianbridge.service guardianbridge-restart.path guardianbridge-radio-update.path
 ```
 
-```bash
-*/5 * * * * umask 0002; /opt/GuardianBridge/.venv/bin/python /opt/GuardianBridge/weather_fetcher.py >> /opt/GuardianBridge/data/cron.log 2>&1
-*/5 * * * * umask 0002; /opt/GuardianBridge/.venv/bin/python /opt/GuardianBridge/email_processor.py >> /opt/GuardianBridge/data/cron.log 2>&1
-```
-Do not place these entries in root's crontab. Use the project's own Python (`.venv`, created
-above) as shown, so an operating-system update cannot change the libraries these jobs use.
-`scripts/crontab.meshweather` holds the complete set.
+## 7. Scheduled jobs and external backup
 
-Optional: copy backups to a second drive every night (default destination
-`/mnt/USB/GuardianBridge-backups`, set with `EXTERNAL_BACKUP_DIR`). The script refuses to
-write if the drive is not mounted:
-```bash
-30 3 * * * /opt/GuardianBridge/.venv/bin/python /opt/GuardianBridge/scripts/copy_backups_to_usb.py >> /opt/GuardianBridge/data/cron.log 2>&1
-```
-The copies include `.env` and the radio configuration (channel keys), so the folder is
-created private (0700) to the service user.
+Review `scripts/crontab.meshweather` and merge the applicable lines into `sudo crontab -u meshweather -e`. Preserve unrelated jobs. Avoid duplicate copies in other crontabs.
+
+| Default local schedule | Job |
+|---|---|
+| Every 5 minutes | Weather fetch and email processing |
+| Daily 03:30 | Copy the latest verified database, settings, radio backup and rebuild kit to the external drive |
+| Daily 04:15 | Restore backups into scratch storage and validate them |
+| Sunday 04:45 | Refresh the NOAA station list |
+
+The dispatcher creates local backups every six hours by default and retains 56. The external destination defaults to `/mnt/USB/GuardianBridge-backups` with 30-day retention. Configure `EXTERNAL_BACKUP_DIR` and verify the drive is mounted and writable by the job account. A source checkout on the drive is not a recovery set. Confirm the latest successful restore test as well as the last verified copy.
 
 ## 7a. NOAA Weather Radio Receiver (works without internet)
 
 With an RTL-SDR dongle and an antenna, GuardianBridge decodes NOAA Weather Radio SAME
-alerts and sends them to alert subscribers even when the internet is down. If NWS
-(internet) reports the same event, it is sent only once.
+alerts and sends them to alert subscribers even when the internet is down. Cross-source suppression compares the event, affected areas and issue minute. Incomplete matching data can produce separate alerts.
 
 ```bash
 sudo apt install rtl-sdr multimon-ng ffmpeg   # ffmpeg: the MAP/MOP Weather radio button
@@ -171,7 +171,7 @@ MAP > Radio, last card "NOAA Weather Radio receiver (RTL-SDR)" (own Save NOAA Se
   (162.400 to 162.550 in 25 kHz steps). Choose Manual with your county's assigned transmitter
   when the strongest station is not it. **Scan now** shows every channel's signal strength.
   These settings apply within about 10 seconds; the receiver does not need a restart.
-  The service runs from `.venv` (create it first, section 6).
+  The service runs from `.venv` (create it first, section 2).
 - `SAME_FIPS_CODES`: your county codes, e.g. `019163` (blank = accept everything heard).
 - `NOAA_AUDIO_ENABLED` (`.env` only, default True): the MAP/MOP **Weather radio** button (live
   station audio, encoded by `ffmpeg` only while someone listens).
@@ -182,9 +182,8 @@ MAP > Radio, last card "NOAA Weather Radio receiver (RTL-SDR)" (own Save NOAA Se
 
 Check reception: the receiver logs the station's Required Weekly Test, and admins are told if
 no weekly test has been heard for 8 days. Decode a recorded line by hand with
-`echo "ZCZC-WXR-TOR-019163+0030-3451030-KDVN/NWS-" | python3 noaa_same_receiver.py --parse`.
+`echo "ZCZC-WXR-TOR-019163+0030-3451030-KDVN/NWS-" | .venv/bin/python noaa_same_receiver.py --parse`.
 
-![NOAA receiver card](Images/v1.6/close-radio-noaa.png)
 *Choose the station and county codes in MAP > Radio > NOAA Weather Radio receiver (the stations near the gateway are listed with the counties they serve).*
 
 ## 7b. Admin Notices
@@ -198,9 +197,20 @@ alert subscribers are also told once.
 
 ## 8. Validation
 
+Run from the project directory using the configured environment and web root.
+
+```bash
+cd /opt/GuardianBridge
+.venv/bin/python scripts/healthcheck_guardianbridge.py
+.venv/bin/python scripts/pre_release_preflight.py --web-root /var/www
+sqlite3 -readonly data/guardianbridge.db 'PRAGMA integrity_check; PRAGMA table_info(outgoing_mesh); PRAGMA table_info(welfare_responses); PRAGMA index_list(outgoing_mesh);'
+```
+
+Look for `ok`, the migration fields and the deadline index. Confirm a fresh dispatcher heartbeat, connected radio and current queue counts. Compare the deployed files with the source and check the backup drive and restore test. Use a routine `gateway` DM for a functional check. An admin’s `SOS TEST` initiates a drill.
+
 ```bash
 sudo systemctl status guardianbridge.service
-journalctl -u guardianbridge.service -f
+journalctl -u guardianbridge.service -n 50 --no-pager
 ls -lh /opt/GuardianBridge/data/guardianbridge.db
 ```
 
@@ -208,11 +218,9 @@ Web checks:
 - MAP: `http://<host>/map.php`
 - MOP: `http://<host>/mop.php`
 
-<img src="Images/v1.6/close-map-login.png" alt="MAP sign-in" width="300"> <img src="Images/v1.6/close-mop-login.png" alt="MOP sign-in" width="300">
 
 *Both sign-in pages. MOP lists the subscribers that have a password set (MAP > Users > More... > Login Password).*
 
-![Health lights](Images/v1.6/close-lights.png)
 *After signing in to MAP, the health lights should be green (grey for parts not in use, such as the NOAA receiver without a dongle).*
 
 Post-install readonly-DB check:
@@ -228,4 +236,3 @@ sudo journalctl -u guardianbridge.service --since "-30 min" | grep -i "attempt t
 - MAP/MOP web actions are queued through SQLite command jobs.
 - The legacy `data/commands/` file queue is not used since 1.4.
 - Restart dispatcher after `.env` changes.
-

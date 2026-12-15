@@ -212,10 +212,10 @@ class StationListTests(unittest.TestCase):
         self.assertEqual(self.n.describe_location("329091", idx), "Howell County, MO (northeast)")
         self.assertEqual(self.n.describe_location("072000", idx, {"72": "PR"}), "all of Puerto Rico")
         shipped = json.loads((REPO / "nwr_stations.json").read_text())["stations"]
-        near = self.n.nearest(shipped, 36.587772, -92.050631, 3)
+        near = self.n.nearest(shipped, 40.712800, -74.006000, 3)
         self.assertLess(near[0][0], near[1][0])
-        self.assertEqual(len(self.n.nearest(shipped, 36.58, -92.05, 50, freq="162.400")), 50)
-        self.assertTrue(all(s["freq"] == "162.400" for _, s in self.n.nearest(shipped, 36.58, -92.05, 50, freq="162.400")))
+        self.assertEqual(len(self.n.nearest(shipped, 40.71, -74.01, 50, freq="162.400")), 50)
+        self.assertTrue(all(s["freq"] == "162.400" for _, s in self.n.nearest(shipped, 40.71, -74.01, 50, freq="162.400")))
 
     def test_weekly_cron_entry(self):
         cron = (REPO / "scripts" / "crontab.meshweather").read_text()

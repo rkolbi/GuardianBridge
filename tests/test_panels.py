@@ -40,17 +40,20 @@ gb_db.upsert_subscriber("!adm", {"name": "Ada", "tags": ["ADMIN"]})
 gb_db.upsert_subscriber("!a", {"name": "Ann <b>bold</b>"})
 gb_db.upsert_subscriber("!b", {"name": "Bob"})
 gb_db.upsert_subscriber("!full", {"name": "Full", "phone_1": "1", "address": {"street": "1 Main"}})
-gb_db.upsert_node_status("!full", {"latitude": 36.5, "longitude": -92.0})
+gb_db.upsert_node_status("!full", {"latitude": 40.7, "longitude": -74.0})
 gb_db.upsert_subscriber("!gate", {})
-gb_db.upsert_node_status("!b", {"latitude": 36.58777, "longitude": -92.05063, "lastHeard": time.time() - 120})
-cid = gb_db.create_welfare_check("!adm", "Are you OK?", ["!a", "!b"])
+gb_db.upsert_node_status("!b", {"latitude": 40.71280, "longitude": -74.00600, "lastHeard": time.time() - 120})
+cid = gb_db.create_welfare_check("!adm", "Are you OK?", ["!a", "!b", "!full"])
 gb_db.set_welfare_response(cid, "!a", "ok")
 gb_db.set_welfare_response(cid, "!b", "help")
+gb_db.set_welfare_response(cid, "!full", "help")
+with gb_db._conn() as conn:
+    conn.execute("UPDATE welfare_responses SET status = 'resolved' WHERE node_id = '!full'")
 import datetime
 now = datetime.datetime.now(datetime.timezone.utc)
 iso = lambda minutes: (now - datetime.timedelta(minutes=minutes)).isoformat()
 gb_db.insert_sos_log({"timestamp": iso(10), "sos_type": "SOSM", "node_id": "!a", "user_info": {"name": "Ann <b>bold</b>"},
-    "active": True, "message_payload": "TEST", "latitude": 36.58, "longitude": -92.05, "acknowledged_by": [],
+    "active": True, "message_payload": "TEST", "latitude": 40.71, "longitude": -74.01, "acknowledged_by": [],
     "responding_list": [], "drill": True, "escalated_no_ack": True})
 gb_db.insert_sos_log({"timestamp": iso(50), "sos_type": "SOS", "node_id": "!b", "user_info": {"name": "Bob"},
     "active": False, "message_payload": "fell, leg hurt", "acknowledged_by": ["!adm"], "responding_list": ["!adm"],
@@ -132,7 +135,7 @@ class PanelRenderTests(unittest.TestCase):
         }
         (cls.base / "data" / "dispatcher_status.json").write_text(json.dumps(status))
         (cls.base / "data" / "join_kit.json").write_text(json.dumps({
-            "gateway_node_id": "!849b9610", "gateway_long_name": "GB <Gateway>", "gateway_short_name": "GB",
+            "gateway_node_id": "!f00d0001", "gateway_long_name": "GB <Gateway>", "gateway_short_name": "GB",
             "channel_name": "(default, Long Slow)", "channel_url": "https://meshtastic.org/e/#abc",
             "region": "US", "modem_preset": "LONG_SLOW", "generated_at": now,
         }))
@@ -206,7 +209,9 @@ class PanelRenderTests(unittest.TestCase):
                        "Messages waiting to be sent", "GuardianBridge Help"):
             self.assertIn(marker, html)
         self.assertIn("NEEDS HELP", html)
-        self.assertIn("36.58777, -92.05063", html)
+        self.assertIn("HELP RESOLVED", html)
+        self.assertIn("HELP RESOLVED", self.render("map.php"))
+        self.assertIn("40.71280, -74.00600", html)
         self.assertIn("Ann &lt;b&gt;bold&lt;/b&gt;", html)  # names are escaped
         self.assertNotIn("Ann <b>bold</b>", html)
 
@@ -244,6 +249,12 @@ class PanelRenderTests(unittest.TestCase):
         nodes = self._json("map-items/api_get_nodes.php")["nodes"]
         ann = [n for n in nodes if n["node_id"] == "!a"][0]
         self.assertTrue(ann["sos_drill"])
+        self.assertGreater(ann["incident_id"], 0)
+        dashboard = self._json("map-items/api_get_dashboard.php")
+        self.assertEqual(ann["incident_id"], dashboard["active_sos_list"][0]["incident_id"])
+        details = dashboard["readiness"]["details"]
+        self.assertIn("Internet offline", details["issues"])
+        self.assertIn("3 confirmed", " ".join(details["lines"]))
         self.assertTrue(ann["sos_escalated_no_ack"])
         self.assertEqual(ann["sos_acknowledged_names"], [])
 
@@ -296,7 +307,7 @@ class PanelRenderTests(unittest.TestCase):
         self.assertTrue(r["email_failing"])
         self.assertEqual(r["sos_ack_timeout_mins"], 5)
         w = data["welfare"]
-        self.assertEqual(w["counts"], {"ok": 1, "help": 1, "pending": 0})
+        self.assertEqual(w["counts"], {"ok": 1, "help": 1, "pending": 0, "resolved": 1})
         self.assertEqual([p["node_id"] for p in w["people"]], ["!b"])  # people who said OK are left out
         self.assertTrue(any(s.get("drill") for s in data["sos_log"]))
 
@@ -322,7 +333,9 @@ class PanelRenderTests(unittest.TestCase):
         html = self.render("map.php", "view=report&welfare=1")
         self.assertIn("Welfare Check Report #1", html)
         self.assertIn("NEEDS HELP", html)
-        self.assertIn("36.58777, -92.05063", html)
+        self.assertIn("HELP RESOLVED", html)
+        self.assertIn("HELP RESOLVED", self.render("map.php"))
+        self.assertIn("40.71280, -74.00600", html)
         html = self.render("loggedout_map.php", "view=report&welfare=1")
         self.assertNotIn("Welfare Check Report", html)
         self.assertIn("Print report", self.render("map.php"))
@@ -416,6 +429,19 @@ class PanelRenderTests(unittest.TestCase):
 
         self.addCleanup(restore)
 
+    def test_clear_forms_submit_incident_id(self):
+        import sqlite3
+        self._snapshot_db()
+        for panel in ("map.php", "mop.php"):
+            html = self.render(panel)
+            token = re.search(r'name="csrf_token" value="([0-9a-f]{64})"', html).group(1)
+            self.assertIn('name="incident_id"', html)
+            self.render(panel, post=f"action=admin_clear_sos&node_id=!a&incident_id=1&csrf_token={token}")
+            with sqlite3.connect(self.base / "data" / "guardianbridge.db") as conn:
+                source, payload = conn.execute("SELECT source_file, payload_json FROM command_jobs ORDER BY id DESC LIMIT 1").fetchone()
+            self.assertIn(panel, source)
+            self.assertEqual(json.loads(payload)["incident_id"], 1)
+
     def test_stopped_dispatcher_readings_are_not_shown_as_current(self):
         """Old readings from a stopped dispatcher are 'not known' (grey), never green."""
         data = self.base / "data"
@@ -457,11 +483,11 @@ class PanelRenderTests(unittest.TestCase):
         iso = lambda h: time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(time.time() + h * 3600))  # noqa: E731
         files["nws_alerts.json"].write_text(json.dumps([
             {"headline": "Wind Advisory until noon <b>x</b>", "event": "Wind Advisory", "severity": "Moderate", "expires": iso(3)},
-            {"headline": "Tornado Warning for Scott County", "event": "Tornado Warning", "severity": "Extreme", "expires": iso(1)},
+            {"headline": "Tornado Warning for Scott County", "locations": ["019163"], "sent": "2026-12-11T10:30:42Z", "event": "Tornado Warning", "severity": "Extreme", "expires": iso(1)},
             {"headline": "Old Frost Advisory", "event": "Frost Advisory", "severity": "Minor", "expires": iso(-1)},
         ]))
         files["same_alerts.json"].write_text(json.dumps([
-            {"headline": "Tornado Warning (NOAA Weather Radio)", "event": "Tornado Warning", "expires": iso(1), "source": "NOAA Weather Radio"},
+            {"headline": "Tornado Warning (NOAA Weather Radio)", "locations": ["019163"], "issued": "2026-12-11T10:30:00Z", "event": "Tornado Warning", "expires": iso(1), "source": "NOAA Weather Radio"},
             {"headline": "Flood Warning (NOAA Weather Radio)", "event": "Flood Warning", "expires": iso(2), "source": "NOAA Weather Radio"},
         ]))
         html = self.render("map.php")
@@ -473,6 +499,8 @@ class PanelRenderTests(unittest.TestCase):
         self.assertIn('gb-wx gb-wx-bad', box)
         self.assertIn("Flood Warning", box)
         self.assertIn('<span class="gb-wx-src">NOAA Weather Radio</span>', box)
+        self.assertIn(" · expires ", box)
+        self.assertIn("issued ", box)
         self.assertNotIn("Tornado Warning (NOAA Weather Radio)", box)  # NWS already reports it
         self.assertNotIn("Frost", box)  # expired
         self.assertNotIn("<b>x</b>", box)
@@ -483,6 +511,10 @@ class PanelRenderTests(unittest.TestCase):
                          ["Tornado Warning", "Wind Advisory", "Flood Warning"])
         self.assertEqual(len(api["weather_info"]["active_alerts"]), 3)
         self.assertTrue(api["weather_info"]["active_alert"].endswith("(+2 more)"))
+        radio = json.loads(files["same_alerts.json"].read_text())
+        radio[0]["locations"] = ["019139"]
+        files["same_alerts.json"].write_text(json.dumps(radio))
+        self.assertIn("Active weather alerts (4)", self.render("map.php"))
         # none active: the block is there but hidden, and the cards say so
         files["nws_alerts.json"].write_text(json.dumps([{"headline": "Old", "event": "X", "expires": iso(-2)}]))
         files["same_alerts.json"].write_text("[]")
@@ -624,7 +656,7 @@ class PanelRenderTests(unittest.TestCase):
         self.assertIn("Ann &lt;b&gt;bold&lt;/b&gt;", html)  # escaped
         self.assertNotIn("<b>bold</b>", html)
         self.assertIn("1 Main", html)
-        self.assertIn("radio 36.58777, -92.05063", html)  # last radio position
+        self.assertIn("radio 40.71280, -74.00600", html)  # last radio position
         self.assertIn("Ada", html[html.index("Responders"):html.index("Everyone")])  # admin listed
         self.assertIn("these SOS calls go to all SOS responders and admins", html)  # nobody tagged SOSM
         self.assertIn("LONG SLOW", html)
@@ -681,7 +713,7 @@ class PanelRenderTests(unittest.TestCase):
         self.assertRegex(saved, r"NOAA_FREQUENCY_MHZ=\"?162\.475")  # snapped to the channel
 
     def test_noaa_station_dropdown_fine_tuning_and_nearby_stations(self):
-        env = self._with_env("LATITUDE=36.587772\nLONGITUDE=-92.050631\nNOAA_FREQUENCY_MODE=manual\nNOAA_FREQUENCY_MHZ=162.476\n")
+        env = self._with_env("LATITUDE=40.712800\nLONGITUDE=-74.006000\nNOAA_FREQUENCY_MODE=manual\nNOAA_FREQUENCY_MHZ=162.476\n")
         html = self.render("map.php")
         self.assert_scripts_parse(html)
         section = html[html.index('id="noaa-station"'):html.index('id="setting_SAME_FIPS_CODES"')]
@@ -694,11 +726,11 @@ class PanelRenderTests(unittest.TestCase):
         nearby = section[section.index('id="noaa-nearby"'):]
         rows = re.findall(r"<tr class=\"align-top[^>]*>\s*<td[^>]*>([A-Z0-9]+)</td>", nearby)
         self.assertEqual(len(rows), 8)
-        self.assertEqual(rows[0], "KXI38")  # West Plains, 12 miles from this gateway
-        self.assertIn("162.525 MHz (WX7)", nearby)
-        self.assertRegex(nearby, r'<input type="checkbox" data-same-code="029091"[^>]*> Howell MO <code[^>]*>029091</code>')
+        self.assertEqual(rows[0], "KWO35")  # public New York City test location
+        self.assertIn("162.550 MHz (WX1)", nearby)
+        self.assertRegex(nearby, r'<input type="checkbox" data-same-code="036061"[^>]*> New York NY <code[^>]*>036061</code>')
         self.assertNotRegex(nearby, r'<input type="checkbox" name=[^>]*data-same-code')  # not sent: they only fill the SAME field
-        self.assertIn("gbNoaaUse('162.525')", nearby)
+        self.assertIn("gbNoaaUse('162.550')", nearby)
         self.assertNotIn("(all)", nearby)  # the NWS remark ALL adds nothing
         # saving: a channel, fine-tuned within 0.010 MHz; Auto; too far off is refused
         for post, mode, freq in (("noaa_channel=162.475&settings[NOAA_FREQUENCY_MHZ]=162.477", "manual", "162.477"),
@@ -803,16 +835,16 @@ class PanelRenderTests(unittest.TestCase):
         self.assertNotIn("Settings &gt; NOAA", (REPO / "Docs" / "help_about.html").read_text())
 
     def test_nwr_station_listing_page(self):
-        self._with_env("LATITUDE=36.587772\nLONGITUDE=-92.050631\n")
+        self._with_env("LATITUDE=40.712800\nLONGITUDE=-74.006000\n")
         html = self.render("map.php", "view=nwr_stations")
-        self.assertIn("NOAA Weather Radio stations: Missouri", html)  # the gateway's state first
+        self.assertIn("NOAA Weather Radio stations: New York", html)  # test location's state first
         self.assertIn('<optgroup label="U.S. States">', html)
         self.assertIn('<optgroup label="U.S. Districts and Territories">', html)
         self.assertEqual(len(re.findall(r"<option value=\"[A-Z]{2}\"", html)), 56)
-        self.assertIn("<b>KXI38</b>", html)
-        self.assertRegex(html, r'<input type="checkbox" name="codes\[\]" value="029091" data-same-code="029091"> Howell MO <code>029091</code>')
+        self.assertIn("<b>KWO35</b>", html)
+        self.assertRegex(html, r'<input type="checkbox" name="codes\[\]" value="036061" data-same-code="036061"> New York NY <code>036061</code>')
         self.assertIn('href="https://www.weather.gov/nwr/station_listing"', html)
-        self.assertRegex(html, r"Number of stations in Missouri: \d+")
+        self.assertRegex(html, r"Number of stations in New York: \d+")
         dc = self.render("map.php", "view=nwr_stations&state=DC")
         self.assertIn("Number of stations in District of Columbia: 0", dc)
         self.assertIn("District of Columbia is served from neighbouring areas", dc)
@@ -823,7 +855,7 @@ class PanelRenderTests(unittest.TestCase):
         self.assertNotIn("NOAA Weather Radio stations", self.render("loggedout_map.php", "view=nwr_stations"))  # admins only
 
     def test_same_codes_selectable_on_the_station_listing(self):
-        env = self._with_env("LATITUDE=36.587772\nLONGITUDE=-92.050631\nSAME_FIPS_CODES=029091,006001\n")
+        env = self._with_env("LATITUDE=40.712800\nLONGITUDE=-74.006000\nSAME_FIPS_CODES=029091,006001\n")
         html = self.render("map.php", "view=nwr_stations&state=MO")
         self.assertIn('<input type="checkbox" name="codes[]" value="029091" data-same-code="029091" checked>', html)
         self.assertIn('<input type="checkbox" name="codes[]" value="029149" data-same-code="029149">', html)
@@ -929,11 +961,11 @@ class PanelRenderTests(unittest.TestCase):
         self.assert_scripts_parse(html)
 
     RADIO_STATUS = {
-        "generated_at": "2099-01-01T00:00:00+00:00", "connected": True, "node_id": "!849b9610",
-        "long_name": "Server <9610>", "short_name": "9610", "hw_model": "HELTEC_V2_1",
+        "generated_at": "2099-01-01T00:00:00+00:00", "connected": True, "node_id": "!f00d0001",
+        "long_name": "Server <0001>", "short_name": "0001", "hw_model": "HELTEC_V2_1",
         "firmware_version": "2.5.20.4c97351", "firmware_update_available": True,
         "firmware_latest": {"version": "2.7.15", "url": "https://github.com/meshtastic/firmware/releases/tag/v2.7.15"},
-        "position": {"latitude": 36.5, "longitude": -92.0, "altitude": 280},
+        "position": {"latitude": 40.7, "longitude": -74.0, "altitude": 280},
         "config": {"lora": {"region": "US", "modem_preset": "LONG_SLOW", "use_preset": True, "hop_limit": 5, "tx_power": 30, "tx_enabled": True},
                    "security": {"public_key": "ISIi", "serial_enabled": True, "is_managed": False}},
         "module_config": {"telemetry": {"device_update_interval": 900}},
@@ -976,9 +1008,9 @@ class PanelRenderTests(unittest.TestCase):
         for marker in ('id="radio-undo-banner"', 'value="radio_keep"', 'value="radio_undo"', "2.7.15", "update available",
                        'id="radio-firmware-card"', "flasher.meshtastic.org", 'value="radio_reboot"', 'value="radio_restore"',
                        "radio_config_backup.json", 'value="radio_channel"', 'value="radio_section_json"', "auto-undo",
-                       "set at the server only", "Server &lt;9610&gt;", "Power saving &lt;refused&gt;"):
+                       "set at the server only", "Server &lt;0001&gt;", "Power saving &lt;refused&gt;"):
             self.assertIn(marker, radio)
-        self.assertNotIn("Server <9610>", radio)
+        self.assertNotIn("Server <0001>", radio)
         self.assertNotIn("private_key", radio)  # never offered as a field
         # locked fields are rendered disabled
         self.assertRegex(radio, r'name="radio_values\[tx_enabled\]" value="true"[^>]* disabled')

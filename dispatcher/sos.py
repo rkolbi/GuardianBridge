@@ -9,6 +9,30 @@ from . import core
 from .email_queue import queue_sos_email_notification
 from .messaging import broadcast_to_subscribers, send_meshtastic_message
 
+
+def request_fresh_position(node_id):
+    """Ask a node for its position without waiting for the answer.
+
+    The answer arrives as a normal position packet and is relayed to responders by the receive
+    handler. Never use iface.sendPosition(wantResponse=True) here: it blocks until the answer or
+    the library timeout (300 s in meshtastic 2.7.11), which would hold up the SOS alert itself.
+    """
+    if not core.iface:
+        return False
+    try:
+        from meshtastic.protobuf import mesh_pb2, portnums_pb2
+
+        core.iface.sendData(
+            mesh_pb2.Position(),
+            destinationId=node_id,
+            portNum=portnums_pb2.PortNum.POSITION_APP,
+            wantResponse=True,
+        )
+        return True
+    except Exception as e:
+        logging.error(f"Could not request position from {node_id}: {e}")
+        return False
+
 # Re-notify responders of an SOS sender's new position at most this often, and only if moved this far.
 SOS_POSITION_NOTIFY_MIN_SECONDS = 120
 SOS_POSITION_NOTIFY_MIN_METERS = 30
@@ -21,14 +45,24 @@ DRILL_PREFIX = "[TEST]"
 DRILL_PAYLOAD = "TEST DRILL - not a real emergency"
 
 
-def _send_urgent(text: str, destination_id: str, drill: bool = False) -> None:
+def _send_urgent(text: str, destination_id: str, drill: bool = False, incident=None) -> None:
     """All SOS traffic goes through the priority queue and is retried if undelivered.
 
     Drill traffic is marked [TEST] so nobody mistakes it for a real emergency.
     """
     if drill:
         text = f"{DRILL_PREFIX} {text}"
-    send_meshtastic_message(text, destinationId=destination_id, wantAck=True, priority=True)
+    if incident and incident.get("id"):
+        text += f" [#{incident['id']}]"
+    send_meshtastic_message(text, destinationId=destination_id, wantAck=True, priority=True,
+                             _scope=_incident_scope(incident))
+
+
+def _incident_scope(entry):
+    if not entry or not entry.get("id"):
+        return None
+    kind = "sos" if entry.get("active") else "standdown"
+    return f"{kind}:{entry['id']}"
 
 
 def is_drill(entry) -> bool:
@@ -184,9 +218,9 @@ def _broadcast_for(entry, text: str) -> None:
     """Network-wide message about an SOS; for a drill, only responders and admins get it."""
     if is_drill(entry):
         for node_id in _drill_audience(entry):
-            _send_urgent(text, node_id, drill=True)
+            _send_urgent(text, node_id, drill=True, incident=entry)
     else:
-        broadcast_to_subscribers(text, "alerts", priority=True)
+        broadcast_to_subscribers(f"{text} [#{entry['id']}]", "alerts", priority=True, scope=_incident_scope(entry))
 
 
 def _wide_alert(entry) -> None:
@@ -206,10 +240,7 @@ def _wide_alert(entry) -> None:
 def handle_sos_alert(sender_id: str, sos_code: str, message_payload: str) -> None:
     logging.info(f"SOS '{sos_code}' from {sender_id} with payload: '{message_payload}'. Initiating alert protocol.")
 
-    with core.sos_log_lock:
-        existing = _active_sos_entries_for(sender_id)
-    if existing:
-        _handle_repeat_sos(sender_id, sos_code, message_payload, existing[0])
+    if _handle_repeat_sos(sender_id, sos_code, message_payload):
         return
 
     drill = (message_payload or "").strip().upper() in DRILL_WORDS
@@ -226,12 +257,7 @@ def handle_sos_alert(sender_id: str, sos_code: str, message_payload: str) -> Non
         except Exception as e:
             logging.error(f"Could not update welfare check for SOS from {sender_id}: {e}")
 
-    if core.iface:
-        try:
-            # Ask for a fresh position; it is relayed to responders when it arrives.
-            core.iface.sendPosition(destinationId=sender_id, wantResponse=True)
-        except Exception as e:
-            logging.error(f"Could not request position from {sender_id}: {e}")
+    request_fresh_position(sender_id)
 
     with core.subscribers_lock:
         sender_info = dict(core.subscribers.get(sender_id, {}))
@@ -290,8 +316,15 @@ def handle_sos_alert(sender_id: str, sos_code: str, message_payload: str) -> Non
         # instead of waiting for an ACK that cannot come.
         entry["escalated_no_ack"] = True
 
-    with core.sos_log_lock:
-        gb_db.insert_sos_log(entry)
+    with core.sos_log_lock, core.mesh_scope_lock:
+        with gb_db.write_transaction():
+            if not drill:
+                for previous in _active_sos_entries_for(sender_id):
+                    if is_drill(previous):
+                        previous.update(active=False, cleared_at=now_iso, cleared_by=sender_id,
+                                        cleared_reason="Superseded by real SOS")
+                        gb_db.update_sos_log(previous["id"], previous)
+            entry["id"] = gb_db.insert_sos_log(entry)
     with core.active_sos_nodes_lock:
         core.active_sos_nodes.add(sender_id)
     if not drill:
@@ -330,10 +363,10 @@ def handle_sos_alert(sender_id: str, sos_code: str, message_payload: str) -> Non
     if mesh_recipients:
         logging.info(f"Relaying {'TEST ' if drill else ''}SOS alert to {len(mesh_recipients)} mesh nodes.")
         for r_id in mesh_recipients:
-            _send_urgent(alert_message_1, r_id, drill)
-            _send_urgent(alert_message_2, r_id, drill)
+            _send_urgent(alert_message_1, r_id, drill, entry)
+            _send_urgent(alert_message_2, r_id, drill, entry)
             if alert_message_3:
-                _send_urgent(alert_message_3, r_id, drill)
+                _send_urgent(alert_message_3, r_id, drill, entry)
         sender_reply = f"{core.PREFIX_BOT_RESPONSE} Your {sos_code} has been received. Alerting {len(mesh_recipients)} responder(s)."
         if nobody_reachable:
             logging.warning(
@@ -348,7 +381,7 @@ def handle_sos_alert(sender_id: str, sos_code: str, message_payload: str) -> Non
     if drill:
         sender_reply += f" Drill ends when you send CLEAR, or after {settings.SOS_DRILL_MAX_MINS} min."
 
-    _send_urgent(sender_reply, sender_id, drill)
+    _send_urgent(sender_reply, sender_id, drill, entry)
 
     address_str = "N/A"
     if isinstance(address_dict, dict):
@@ -395,10 +428,18 @@ def _sos_link_test(sender_id: str, sos_code: str) -> None:
     )
 
 
-def _handle_repeat_sos(sender_id: str, sos_code: str, message_payload: str, entry) -> None:
+def _handle_repeat_sos(sender_id: str, sos_code: str, message_payload: str) -> bool:
     """A second SOS from someone with an active SOS updates it instead of creating a duplicate."""
     now_iso = datetime.now(core.local_tz).isoformat()
     with core.sos_log_lock:
+        # Keep the lookup and update together so a concurrent CLEAR cannot be undone.
+        current = _active_sos_entries_for(sender_id)
+        if not current:
+            return False
+        entry = current[0]
+        if is_drill(entry) and (message_payload or "").strip().upper() not in DRILL_WORDS:
+            # Insert the live incident and retire the drill in the same transaction.
+            return False
         entry.setdefault("updates", []).append({"timestamp": now_iso, "sos_type": sos_code, "payload": message_payload})
         # Sending a message shows they are alive: reset the check-in clock.
         entry["last_checkin_time"] = now_iso
@@ -415,33 +456,38 @@ def _handle_repeat_sos(sender_id: str, sos_code: str, message_payload: str, entr
     drill = is_drill(entry)
     update = f"{core.PREFIX_SOS} [SOS UPDATE] {sos_code} from {sender_name}" + (f": {message_payload}" if message_payload else " (repeated)")
     for r_id in recipients:
-        _send_urgent(update, r_id, drill)
+        _send_urgent(update, r_id, drill, entry)
     if not recipients:
         _wide_alert(entry)
     logging.info(f"Repeat SOS from {sender_id}: updated existing alert and notified {len(recipients)} node(s).")
     _send_urgent(
         f"{core.PREFIX_BOT_RESPONSE} Your SOS is still active. Update sent to {len(recipients) or 'all'} responder(s). Send CLEAR when safe.",
         sender_id,
-        drill,
+        drill, entry,
     )
+    return True
 
 
-def handle_sos_clear(sender_id: str, admin_clear: bool = False, reason: Optional[str] = None) -> None:
+def handle_sos_clear(sender_id: str, admin_clear: bool = False, reason: Optional[str] = None,
+                     incident_id: Optional[int] = None, actor: Optional[str] = None) -> bool:
     logging.info(f"SOS CLEAR initiated for {sender_id}." + (" (Admin)" if admin_clear else ""))
 
-    with core.sos_log_lock:
+    with core.sos_log_lock, core.mesh_scope_lock:
         active_entries = _active_sos_entries_for(sender_id)
+        if incident_id is not None and {e["id"] for e in active_entries} != {incident_id}:
+            logging.warning("Ignoring obsolete CLEAR for SOS #%s", incident_id)
+            return False
         if not active_entries:
             logging.warning(f"Received CLEAR for {sender_id}, but no active SOS was found.")
             if not admin_clear:
                 _send_urgent(f"{core.PREFIX_BOT_RESPONSE} You have no active alert to clear.", sender_id)
-            return
+            return False
         now_iso = datetime.now(core.local_tz).isoformat()
         # Clear every active entry for this node (also cleans up any older duplicates).
         for entry in active_entries:
             entry["active"] = False
             entry["cleared_at"] = now_iso
-            entry["cleared_by"] = "admin" if admin_clear else sender_id
+            entry["cleared_by"] = (actor or "admin") if admin_clear else sender_id
             if reason:
                 entry["cleared_reason"] = reason
             gb_db.update_sos_log(entry["id"], entry)
@@ -453,7 +499,7 @@ def handle_sos_clear(sender_id: str, admin_clear: bool = False, reason: Optional
     except Exception as e:
         logging.error(f"Could not clear SOS map status for {sender_id}: {e}")
 
-    primary = active_entries[0]
+    primary = max(active_entries, key=lambda e: e["id"])
     drill = is_drill(primary)
     active_sos_code = primary["sos_type"]
     clearer_name = _name_of(sender_id)
@@ -467,7 +513,7 @@ def handle_sos_clear(sender_id: str, admin_clear: bool = False, reason: Optional
         stand_down_message = f"STAND DOWN: {clearer_name} has cleared the {active_sos_code} alert."
         logging.info(f"Sending stand down message to {len(responders)} responders.")
         for responder_id in responders:
-            _send_urgent(stand_down_message, responder_id, drill)
+            _send_urgent(stand_down_message, responder_id, drill, primary)
     if any(e.get("escalated_no_ack") for e in active_entries):
         _broadcast_for(primary, f"STAND DOWN: the {active_sos_code} alert from {clearer_name} has been cleared.")
 
@@ -489,7 +535,8 @@ def handle_sos_clear(sender_id: str, admin_clear: bool = False, reason: Optional
     if drill:
         _report_drill(primary, now_iso, reason)
     elif not admin_clear:
-        _send_urgent(f"{core.PREFIX_BOT_RESPONSE} Your {active_sos_code} alert has been cleared.", sender_id)
+        _send_urgent(f"{core.PREFIX_BOT_RESPONSE} Your {active_sos_code} alert has been cleared.", sender_id, incident=primary)
+    return True
 
 
 def _elapsed(start_iso, end_iso) -> str:
@@ -546,39 +593,50 @@ def handle_sos_action_initial(sender_id: str, command: str) -> None:
         _send_urgent(f"{core.PREFIX_BOT_RESPONSE} There are no active SOS alerts.", sender_id)
         return
 
+    parts = command.split()
     command = core.first_command_word(command)
+    if len(parts) > 1:
+        number = parts[1].lstrip("#")
+        if len(parts) == 2 and number.isdecimal() and len(number) <= 19:
+            handle_sos_choice(sender_id, command, int(number))
+        else:
+            _send_urgent("Use ACK or RESPONDING followed by the incident number.", sender_id)
+        return
     if len(active_sos_events) == 1:
         target_sos_id = active_sos_events[0]["node_id"]
         if command in core.ACK_COMMANDS:
-            handle_sos_ack(sender_id, target_sos_id)
+            handle_sos_ack(sender_id, target_sos_id, active_sos_events[0]["id"])
         elif command in core.RESPONDING_COMMANDS:
-            handle_sos_responding(sender_id, target_sos_id)
+            handle_sos_responding(sender_id, target_sos_id, active_sos_events[0]["id"])
     else:
-        menu_text = "Multiple active alerts. Reply with command and number (e.g., ACK 2):\n"
-        for i, sos in enumerate(active_sos_events, 1):
-            menu_text += f"{i}. {sos['sos_type']}{' TEST' if is_drill(sos) else ''} from {_name_of(sos['node_id'])}\n"
+        menu_text = "Multiple active alerts. Reply with command and incident ID (e.g., ACK 2):\n"
+        for sos in active_sos_events:
+            menu_text += f"#{sos['id']}. {sos['sos_type']}{' TEST' if is_drill(sos) else ''} from {_name_of(sos['node_id'])}\n"
         with core.user_interaction_state_lock:
             core.user_interaction_state[sender_id] = "awaiting_sos_choice"
-        _send_urgent(menu_text, sender_id)
+        ids = ",".join(str(e["id"]) for e in active_sos_events)
+        send_meshtastic_message(menu_text, destinationId=sender_id, wantAck=True, priority=True,
+                                 _scope=f"sos_menu:{ids}")
 
 
 def handle_sos_choice(responder_id: str, command: str, choice_num: int) -> None:
     with core.sos_log_lock:
         active_sos_events = gb_db.load_active_sos_logs() or []
 
-    if 0 < choice_num <= len(active_sos_events):
-        target_sos_id = active_sos_events[choice_num - 1]["node_id"]
-        if command.upper() in core.ACK_COMMANDS:
-            handle_sos_ack(responder_id, target_sos_id)
-        elif command.upper() in core.RESPONDING_COMMANDS:
-            handle_sos_responding(responder_id, target_sos_id)
-    else:
-        _send_urgent(f"{core.PREFIX_BOT_RESPONSE} Invalid selection. Please try again.", responder_id)
+    selected = next((e for e in active_sos_events if e["id"] == choice_num), None)
+    if not selected:
+        _send_urgent("That incident is no longer active. Send ACK to check current alerts.", responder_id)
+    elif command.upper() in core.ACK_COMMANDS:
+        handle_sos_ack(responder_id, selected["node_id"], choice_num)
+    elif command.upper() in core.RESPONDING_COMMANDS:
+        handle_sos_responding(responder_id, selected["node_id"], choice_num)
 
 
-def handle_sos_ack(responder_id: str, target_sos_id: str) -> None:
+def handle_sos_ack(responder_id: str, target_sos_id: str, incident_id=None) -> None:
     with core.sos_log_lock:
         entries = _active_sos_entries_for(target_sos_id)
+        if incident_id is not None:
+            entries = [e for e in entries if e["id"] == incident_id]
         if not entries:
             return
         active_sos = entries[0]
@@ -592,21 +650,23 @@ def handle_sos_ack(responder_id: str, target_sos_id: str) -> None:
 
     drill = is_drill(active_sos)
     if already:
-        _send_urgent(f"{core.PREFIX_BOT_RESPONSE} You have already acknowledged this alert.", responder_id, drill)
+        _send_urgent(f"{core.PREFIX_BOT_RESPONSE} You have already acknowledged this alert.", responder_id, drill, active_sos)
         return
     logging.info(f"SOS from {target_sos_id} acknowledged by {responder_id}.")
-    _send_urgent(f"{core.PREFIX_BOT_RESPONSE} Your ACK has been logged.", responder_id, drill)
+    _send_urgent(f"{core.PREFIX_BOT_RESPONSE} Your ACK has been logged.", responder_id, drill, active_sos)
     if responder_id != target_sos_id:
         _send_urgent(
             f"{core.PREFIX_BOT_RESPONSE} {_name_of(responder_id)} has acknowledged your {active_sos['sos_type']}.",
             target_sos_id,
-            drill,
+            drill, active_sos,
         )
 
 
-def handle_sos_responding(responder_id: str, target_sos_id: str) -> None:
+def handle_sos_responding(responder_id: str, target_sos_id: str, incident_id=None) -> None:
     with core.sos_log_lock:
         entries = _active_sos_entries_for(target_sos_id)
+        if incident_id is not None:
+            entries = [e for e in entries if e["id"] == incident_id]
         if not entries:
             logging.warning(f"Received RESPONDING from {responder_id} for inactive/invalid SOS {target_sos_id}.")
             return
@@ -623,7 +683,7 @@ def handle_sos_responding(responder_id: str, target_sos_id: str) -> None:
     drill = is_drill(active_sos)
     if already:
         logging.info(f"User {responder_id} is already marked as responding. Ignoring duplicate command.")
-        _send_urgent(f"{core.PREFIX_BOT_RESPONSE} You are already marked as responding to this alert.", responder_id, drill)
+        _send_urgent(f"{core.PREFIX_BOT_RESPONSE} You are already marked as responding to this alert.", responder_id, drill, active_sos)
         return
 
     responder_name = _name_of(responder_id)
@@ -634,11 +694,11 @@ def handle_sos_responding(responder_id: str, target_sos_id: str) -> None:
     tagged, _ = get_sos_responders(active_sos["sos_type"], exclude={target_sos_id})
     responders_to_notify = (_participants(active_sos) | tagged) - {responder_id, target_sos_id}
     for r_id in responders_to_notify:
-        _send_urgent(update_msg, r_id, drill)
+        _send_urgent(update_msg, r_id, drill, active_sos)
 
     responding_names = ", ".join(_name_of(r_id) for r_id in active_sos["responding_list"])
-    _send_urgent(f"{core.PREFIX_BOT_RESPONSE} Help is on the way. Responding: {responding_names}.", target_sos_id, drill)
-    _send_urgent(f"{core.PREFIX_BOT_RESPONSE} You are now marked as responding.", responder_id, drill)
+    _send_urgent(f"{core.PREFIX_BOT_RESPONSE} Help is on the way. Responding: {responding_names}.", target_sos_id, drill, active_sos)
+    _send_urgent(f"{core.PREFIX_BOT_RESPONSE} You are now marked as responding.", responder_id, drill, active_sos)
 
 
 def handle_sos_checkin_response(sender_id: str) -> None:
@@ -666,14 +726,14 @@ def handle_sos_checkin_response(sender_id: str) -> None:
             gb_db.update_sos_log(entry["id"], entry)
     logging.info(f"Received check-in response from {sender_id}. Resetting attempt counter.")
     drill = is_drill(entries[0])
-    _send_urgent(f"{core.PREFIX_BOT_RESPONSE} Check-in received. Your alert stays active until you send CLEAR.", sender_id, drill)
+    _send_urgent(f"{core.PREFIX_BOT_RESPONSE} Check-in received. Your alert stays active until you send CLEAR.", sender_id, drill, entries[0])
 
     if was_unresponsive:
         entry = entries[0]
         tagged, _ = get_sos_responders(entry["sos_type"], exclude={sender_id})
         msg = f"[SOS UPDATE] {_name_of(sender_id)} has responded to check-in and is no longer unresponsive."
         for r_id in (tagged | _participants(entry)) - {sender_id}:
-            _send_urgent(msg, r_id, drill)
+            _send_urgent(msg, r_id, drill, entry)
 
 
 def handle_sos_position_update(node_id: str, lat: float, lon: float) -> None:
@@ -702,7 +762,7 @@ def handle_sos_position_update(node_id: str, lat: float, lon: float) -> None:
     msg = f"{core.PREFIX_SOS} [SOS LOCATION] {_name_of(node_id)}: {_location_text(lat, lon)}"
     logging.info(f"Updated SOS position for {node_id}; notifying {len(recipients)} responder(s).")
     for r_id in recipients:
-        _send_urgent(msg, r_id, is_drill(entry))
+        _send_urgent(msg, r_id, is_drill(entry), entry)
 
 
 def _distance_m(lat1, lon1, lat2, lon2):
@@ -731,7 +791,8 @@ def handle_active_sos_tasks(now: datetime) -> None:
             try:
                 started = datetime.fromisoformat(active_sos["timestamp"])
                 if (now - started).total_seconds() > drill_limit:
-                    handle_sos_clear(active_sos["node_id"], admin_clear=True, reason="drill time limit reached")
+                    handle_sos_clear(active_sos["node_id"], admin_clear=True, reason="drill time limit reached",
+                                     incident_id=active_sos["id"])
                     continue
             except (KeyError, TypeError, ValueError):
                 pass
@@ -762,11 +823,11 @@ def handle_active_sos_tasks(now: datetime) -> None:
                         responders_to_notify = (_participants(active_sos) | tagged) - {active_sos["node_id"]}
                         escalation_msg = f"[SOS ESCALATION] User {sender_name} is UNRESPONSIVE. Last check-in failed."
                         for r_id in responders_to_notify:
-                            _send_urgent(escalation_msg, r_id, drill)
+                            _send_urgent(escalation_msg, r_id, drill, active_sos)
                         changes["escalated_unresponsive"] = True
                 else:
                     logging.info(f"Sending check-in ping to {active_sos['node_id']} (Attempt {attempts + 1})")
-                    _send_urgent("[CHECK-IN] Are you OK? Please reply Y if you are.", active_sos["node_id"], drill)
+                    _send_urgent("[CHECK-IN] Are you OK? Please reply Y if you are.", active_sos["node_id"], drill, active_sos)
                     changes["last_checkin_time"] = now.isoformat()
                     changes["checkin_attempts"] = attempts + 1
 

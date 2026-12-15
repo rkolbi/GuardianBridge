@@ -30,5 +30,25 @@ function gb_session_start() {
         ini_set('session.gc_probability', '1');   // PHP removes expired panel sessions itself
         ini_set('session.gc_divisor', '200');
     }
-    return session_start();
+    if (!session_start()) {
+        return false;
+    }
+    // A changed or removed operator password ends every session issued with the old hash.
+    if (($_SESSION['mop_loggedin'] ?? false) === true) {
+        $node_id = (string)($_SESSION['operator_user'] ?? '');
+        $issued_hash = (string)($_SESSION['mop_auth_hash'] ?? '');
+        $current_hash = '';
+        try {
+            require_once __DIR__ . '/db.php';
+            $statement = gb_db()->prepare("SELECT json_extract(data_json, '$.password_hash') FROM subscribers WHERE node_id = ?");
+            $statement->execute([$node_id]);
+            $current_hash = (string)($statement->fetchColumn() ?: '');
+        } catch (Throwable $error) {
+            error_log('GuardianBridge operator session check failed: ' . $error->getMessage());
+        }
+        if ($node_id === '' || $issued_hash === '' || $current_hash === '' || !hash_equals($issued_hash, $current_hash)) {
+            unset($_SESSION['mop_loggedin'], $_SESSION['operator_user'], $_SESSION['operator_name'], $_SESSION['mop_auth_hash']);
+        }
+    }
+    return true;
 }

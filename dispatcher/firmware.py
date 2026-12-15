@@ -47,6 +47,7 @@ PARTITION_TABLE_OFFSET = 0x8000
 PARTITION_TABLE_SIZE = 0xC00
 BACKUPS_KEPT = 3
 BOOT_WAIT_SECONDS = 120
+RADIO_WAIT_SECONDS = 20  # library wait per connect attempt (its default is 300 s)
 MAX_RESUMES = 2
 
 
@@ -362,7 +363,7 @@ def radio_firmware_version(port, timeout=BOOT_WAIT_SECONDS):
     while time.time() < deadline:
         iface = None
         try:
-            iface = SerialInterface(devPath=port)
+            iface = SerialInterface(devPath=port, timeout=RADIO_WAIT_SECONDS)
             for _ in range(20):
                 meta = getattr(iface, "metadata", None)
                 version = str(getattr(meta, "firmware_version", "") or "")
@@ -386,7 +387,7 @@ def radio_settings_snapshot(port):
     from google.protobuf.json_format import MessageToDict
     from meshtastic.serial_interface import SerialInterface
 
-    iface = SerialInterface(devPath=port)
+    iface = SerialInterface(devPath=port, timeout=RADIO_WAIT_SECONDS)
     try:
         node = iface.localNode
         to = lambda m: MessageToDict(m, preserving_proto_field_name=True, always_print_fields_with_no_presence=True)

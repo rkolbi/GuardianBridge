@@ -220,6 +220,7 @@ function gb_sos_extra_fields($sos, array $subscribers) {
         return ['sos_drill' => false, 'sos_acknowledged_names' => [], 'sos_responding_names' => [], 'sos_escalated_no_ack' => false];
     }
     return [
+        'incident_id' => intval($sos['id']),
         'sos_drill' => !empty($sos['drill']),
         'sos_acknowledged_names' => gb_sos_people_names((array)($sos['acknowledged_by'] ?? []), $subscribers),
         'sos_responding_names' => gb_sos_people_names((array)($sos['responding_list'] ?? []), $subscribers),
@@ -243,21 +244,23 @@ if (is_array($node_statuses)) {
         foreach ($active_sos_events as $sos) {
             if ($node_id === ($sos['node_id'] ?? null)) {
                 $sos_role = 'SENDER';
+                $sos_parent = null;
                 $sos_message_payload = $sos['message_payload'] ?? '';
                 $sos_from_log = $sos['sos_type'] ?? null;
                 $sos_timestamp = $sos['timestamp'] ?? null;
                 $sos_event = $sos;
                 break;
             }
+            if ($sos_role !== 'NONE') { continue; }
             if (!empty($sos['responding_set'][$node_id])) {
                 $sos_role = 'RESPONDER';
                 $sos_parent = $sos['node_id'];
-                break;
+                continue;  // A sender's own incident takes precedence.
             }
             if (!empty($sos['acknowledged_set'][$node_id])) {
                 $sos_role = 'ACKNOWLEDGER';
                 $sos_parent = $sos['node_id'];
-                break;
+                continue;  // A sender's own incident takes precedence.
             }
         }
 

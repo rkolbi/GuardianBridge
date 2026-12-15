@@ -1,5 +1,7 @@
 # GuardianBridge Architecture
 
+**December 15, 2026** · [Deployment](Guide%20to%20Deploying%20GuardianBridge.md) · [Runbook](OPERATOR_RUNBOOK.md)
+
 ## Overview
 
 GuardianBridge is split into a core dispatcher package and supporting scripts. The dispatcher owns Meshtastic I/O, command handling, SOS workflows, and scheduled broadcasts. Supporting scripts (email processor, weather fetcher) are isolated and exchange state through SQLite (`data/guardianbridge.db`) plus JSON status/cache files in `data/`.
@@ -32,7 +34,7 @@ GuardianBridge is split into a core dispatcher package and supporting scripts. T
 - Undelivered DMs (`failed_dm_queue`) are retried when the node is next heard (not on its
   ACKs of our own traffic), no sooner than 5 min after the failure (1 min for priority), at
   most 5 times; they keep their priority, expire 12 h after the first failure, are queued once
-  per text, and are dropped if a later try is confirmed.
+  per destination, text and scope, and are dropped if a later try is confirmed.
 - Sends are paced by airtime (`dispatcher/airtime.py`, modem preset read from the radio at
   connect): after a tracked DM the sender waits for its ACK or the estimated time for the
   packet plus the ACK. A radio cannot listen while it transmits, so sending faster made
@@ -152,7 +154,33 @@ GuardianBridge is split into a core dispatcher package and supporting scripts. T
 5. Weather and alert broadcasts are handled in `dispatcher/weather.py`.
 6. Status and metrics are written to `data/dispatcher_status.json` for the admin panel.
 
-## Database Layout (v1.5.0 and later)
+## Incident and welfare state
+
+The dispatcher uses the SQLite `sos_log.id` as the incident ID. An `active` summary row is only a display position. The alert and multi-incident responder menu carry the permanent number. `ACK 42` and `RESPONDING 42` resolve by ID, then recheck the selected incident under the SOS lock. A bare command acts on a single incident or presents a menu when several are active.
+
+A real SOS from a drill sender retires the drill and inserts a new incident in the same write transaction. The new record starts without acknowledgments. The drill timer also checks the original ID before clearing.
+
+Both panel feeds include `incident_id`. The form submits that ID with `node_id`. The PHP action adds the signed-in actor and enqueues `admin_clear_sos`. The dispatcher rejects missing, invalid and obsolete IDs. Queue acceptance alone cannot establish closure.
+
+Welfare replies and reminder updates are conditional on an open check. Clearing a real SOS marks an open HELP response `resolved` and saves `resolved_at` and `resolved_by` alongside `responded_at`. A new request can set HELP again. Closed checks are excluded from these updates.
+
+## Mesh delivery and restart recovery
+
+1. Each packet is journaled before entering a priority or normal queue when storage is available. If the initial write fails, the sender still attempts in-memory delivery.
+2. The sender rechecks the original scope under the shared scope lock before submitting to the radio. Closed SOS alerts, superseded menus and answered or closed welfare prompts become ineligible. An already transmitted packet cannot be recalled.
+3. For tracked, retryable DMs, the journal records an absolute `ack_deadline` before radio submission. The 180-second deadline is independent of airtime pacing. A local relay report is provisional.
+4. The delivery worker processes destination confirmations before checking deadlines. A confirmation deletes the journal entry and matching failed copy. Negative reports and timeouts transfer eligible messages to the retry queue in a transaction. Duplicate failure reports for a removed attempt are ignored.
+5. On restart, eligible unsent rows are requeued. Pending confirmations retain their deadlines. A qualifying contact after the delay transfers retries back into the journal before publication to the sender. Lost confirmations can cause duplicates.
+
+Retry identity includes destination, text and scope. Retry age, attempt count and priority survive transfers. The system cannot infer incident IDs for legacy unscoped rows. A receipt confirms radio delivery only.
+
+## Status and backup evidence
+
+The panels use `data/dispatcher_status.json`. Current gauges include `health.unsent_messages`, `metrics.awaiting_ack` and `metrics.failed_dm_queue`. Per-process `metrics.dm_delivery` counts delivery outcomes, including negative reports, timeouts, expiration and exhausted retries. The UI treats heartbeats older than 120 seconds as stale.
+
+The readiness display reads the deployment marker’s modification time and the configured `SERVER_VERSION`. The external copy job records a verified database copy using `LATEST.txt` on the drive and `data/external_backup.ok` for the configured destination. The restore drill retains the last successful timestamp across later failures. A release manifest’s `file_sha256` entries cover archived file bytes.
+
+## Database layout · 1.6
 
 SQLite is used for runtime state in `data/guardianbridge.db`:
 
@@ -165,7 +193,7 @@ SQLite is used for runtime state in `data/guardianbridge.db`:
 - `outgoing_emails_quarantine` (JSON per row, pruned by retention limit)
 - `failed_dm_queue` (JSON per row: text, first-failure time, attempts, priority; retried when the
   node is heard, at most 5 times, pruned after 12 h)
-- `outgoing_mesh` (journal of mesh messages not yet sent; restored after a restart)
+- `outgoing_mesh` (unsent packets and pending receipts, with an index on nullable `ack_deadline`)
 - `temp_groups` (temporary tag-group membership/lifecycle)
 - `command_jobs` (queued command payloads with lease/retry status)
 - `command_receipts` (duplicate-suppression receipt history)
@@ -182,7 +210,7 @@ radio's own node list (about 100 nodes) no longer has it.
 
 JSON remains in use for caches and status files such as `dispatcher_state.json`, `dispatcher_status.json`, `weather_*.json`, and `nws_alerts.json`.
 
-## Normalization Roadmap (Optional v1.4+)
+## Optional normalization roadmap
 
 If query volume grows or tag/permission lookups become bottlenecks, consider normalizing:
 

@@ -157,6 +157,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
                 $_SESSION['mop_loggedin'] = true;
                 $_SESSION['operator_user'] = $selected_user;
                 $_SESSION['operator_name'] = $available_users[$selected_user]['name'] ?? $selected_user;
+                $_SESSION['mop_auth_hash'] = $password_hash;
                 gb_login_succeeded('mop', $principal, $client_ip);
                 session_regenerate_id(true);
                 header('Location: ' . strtok($_SERVER['REQUEST_URI'], '?'));

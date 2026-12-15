@@ -246,7 +246,7 @@
                     n.sos_role || '',
                     n.sos_parent || '',
                     n.sos_message_payload || '',
-                    n.sos_drill ? 1 : 0,
+                    n.incident_id, n.sos_drill ? 1 : 0,
                     (n.sos_acknowledged_names || []).join(','),
                     (n.sos_responding_names || []).join(','),
                     n.sos_escalated_no_ack ? 1 : 0,
@@ -387,7 +387,7 @@
                             }
                         });
 
-                        const activeSosIds = new Set(nodes.filter(n => n.sos).map(n => n.node_id));
+                        const activeSosIds = new Set(nodes.filter(n => n.sos).map(n => n.incident_id || n.node_id));
                         acknowledgedSosNodes.forEach(nodeId => {
                             if (!activeSosIds.has(nodeId)) {
                                 acknowledgedSosNodes.delete(nodeId);
@@ -529,8 +529,9 @@
                         <form method="POST" class="inline-block mr-2 stand-down-form">
                             <input type="hidden" name="csrf_token" value="${csrfToken}">
                             <input type="hidden" name="action" value="admin_clear_sos">
+                        <input type="hidden" name="incident_id" value="${Number(node.incident_id) || 0}">
                             <input type="hidden" name="node_id" value="${escapeHTML(node.node_id)}">
-                            <button type="submit" class="btn btn-red btn-sm" title="Clear this SOS alert.">STAND DOWN</button>
+                            <button type="submit" class="btn btn-red btn-sm" title="Clear this SOS alert.">STAND DOWN #${Number(node.incident_id) || 0}</button>
                         </form>
                     `;
                 }
@@ -623,9 +624,9 @@
                 const sosBannerText = document.getElementById('sos-banner-text');
                 if (!sosBanner || (!sosBannerTitle || !sosBannerDetails) && !sosBannerText) return;
                 activeSosNodeId = null;
-                const activeSosNode = nodes.find(node => node.sos && !acknowledgedSosNodes.has(node.node_id));
+                const activeSosNode = nodes.find(node => node.sos && !acknowledgedSosNodes.has(node.incident_id || node.node_id));
                 if (activeSosNode) {
-                    activeSosNodeId = activeSosNode.node_id;
+                    activeSosNodeId = activeSosNode.incident_id || activeSosNode.node_id;
                     const name = activeSosNode.full_name || activeSosNode.name || activeSosNode.node_id;
                     const msg = (activeSosNode.sos_message_payload || '').trim();
                     const msgText = msg ? msg : 'none';
@@ -633,11 +634,11 @@
                     const drillPrefix = activeSosNode.sos_drill ? '[TEST DRILL] ' : '';
                     sosBanner.classList.toggle('sos-banner-drill', !!activeSosNode.sos_drill);
                     if (sosBannerTitle && sosBannerDetails) {
-                        sosBannerTitle.textContent = `${drillPrefix}🚨 ACTIVE SOS: ${activeSosNode.sos} from ${name}`;
+                        sosBannerTitle.textContent = `${drillPrefix}🚨 ACTIVE SOS #${Number(activeSosNode.incident_id)}: ${activeSosNode.sos} from ${name}`;
                         sosBannerDetails.textContent = `Msg: ${msgText} • Time: ${timeText}`;
                     }
                     if (sosBannerText) {
-                        sosBannerText.textContent = `${drillPrefix}🚨 ACTIVE ALERT: ${activeSosNode.sos} from ${name} • Msg: ${msgText} • Time: ${timeText}`;
+                        sosBannerText.textContent = `${drillPrefix}🚨 ACTIVE ALERT #${Number(activeSosNode.incident_id)}: ${activeSosNode.sos} from ${name} • Msg: ${msgText} • Time: ${timeText}`;
                     }
                     sosBanner.style.display = 'flex';
                 } else {
@@ -650,7 +651,7 @@
 
             function buildSosEventKey(node) {
                 return [
-                    node.node_id || '',
+                    node.node_id || '', node.incident_id,
                     node.sos || '',
                     node.sos_timestamp || '',
                     node.sos_message_payload || ''
@@ -837,7 +838,7 @@
                     const sosType = String(user.sos || 'SOS').trim().toUpperCase();
                     const titleNodeId = String(user.node_id || 'Unknown');
                     const titleUsername = String(user.name || user.full_name || 'Unknown');
-                    titleEl.textContent = `${user.sos_drill ? '[TEST DRILL] ' : ''}${sosType}: ${titleNodeId}/${titleUsername}`;
+                    titleEl.textContent = `${user.sos_drill ? '[TEST DRILL] ' : ''}${sosType} #${Number(user.incident_id)}: ${titleNodeId}/${titleUsername}`;
                 }
                 panelEl.classList.toggle('sos-popup-drill', !!user.sos_drill);
 
@@ -1205,8 +1206,12 @@
                 const r = (data && data.readiness) || null;
                 const rEl = document.getElementById('gb-readiness-body');
                 if (rEl) {
+                    const details = r && r.details;
+                    const summary = details ? (details.issues.length
+                        ? '<div class="gb-count-help" role="alert">DEGRADED · ' + escapeHTML(details.issues.join(' · ')) + '</div>' : '')
+                        + details.lines.map(line => '<div class="status-line">' + escapeHTML(line) + '</div>').join('') : '';
                     if (!r || !r.available) {
-                        rEl.innerHTML = '<div class="status-muted">' + (r && r.stale
+                        rEl.innerHTML = summary + '<div class="status-muted">' + (r && r.stale
                             ? 'Not known while the dispatcher is not running (its last readings are out of date).'
                             : 'No readiness data yet.') + '</div>';
                     } else {
@@ -1215,7 +1220,7 @@
                             .map(k => `${escapeHTML(k)} ${Number(cov[k].reachable)}/${Number(cov[k].responders)}`);
                         const covOk = covParts.length > 0 && Object.values(cov).every(c => !Number(c.responders) || Number(c.reachable) > 0);
                         const net = String(r.internet || 'unknown');
-                        rEl.innerHTML = `
+                        rEl.innerHTML = summary + `
                             <div class="status-line">${gbPill(net === 'up')} Internet ${escapeHTML(net.toUpperCase())}${net === 'down' ? ' <span class="status-muted">(SOS and mesh still work)</span>' : ''}</div>
                             <div class="status-line">${gbPill(r.radio_rx_alert ? false : (r.radio_last_rx_age_seconds !== null ? true : null))} Radio heard others ${escapeHTML(gbAgeText(r.radio_last_rx_age_seconds))}${r.radio_rx_alert ? ' <strong>check antenna</strong>' : ''}</div>
                             <div class="status-line">${gbPill(covOk ? true : false)} Responders reachable (last ${Number(r.responder_stale_hours)} h): ${covParts.length ? covParts.join(', ') : 'none tagged'}</div>
@@ -1248,8 +1253,8 @@
                             <div class="status-line">#${Number(w.id)} ${w.open ? '<strong>open</strong>' : '(closed)'} ·
                                 <span class="gb-count-help">${Number(c.help || 0)} need help</span> ·
                                 <span class="gb-count-pending">${Number(c.pending || 0)} no answer</span> ·
-                                <span class="gb-count-ok">${Number(c.ok || 0)} OK</span></div>
-                            ${rows || '<div class="status-muted">Everyone has answered OK.</div>'}
+                                <span class="gb-count-ok">${Number(c.ok || 0)} OK</span> · ${Number(c.resolved || 0)} resolved</div>
+                            ${rows || '<div class="status-muted">No outstanding welfare responses.</div>'}
                         `;
                     }
                 }
@@ -1541,7 +1546,7 @@
                         // Each active alert opens its full text (wx_alert_popup.js).
                         const wxList = data.weather_alerts_active && Array.isArray(data.weather_alerts_active.alerts) ? data.weather_alerts_active.alerts : null;
                         const wxAlertsHtml = wxList && wxList.length
-                            ? wxList.map((a) => `<div class="mop-wx-alert mop-wx-${['bad', 'warn'].includes(a.level) ? a.level : 'info'}" data-wx-alert="${escapeHTML(String(a.key || ''))}" role="button" tabindex="0" title="Show the full alert">${escapeHTML(String(a.event || 'Alert'))}${a.until ? ` <span class="status-muted">${escapeHTML(String(a.until))}</span>` : ''}</div>`).join('')
+                            ? wxList.map((a) => `<div class="mop-wx-alert mop-wx-${['bad', 'warn'].includes(a.level) ? a.level : 'info'}" data-wx-alert="${escapeHTML(String(a.key || ''))}" role="button" tabindex="0" title="Show the full alert">${escapeHTML(String(a.event || 'Alert'))} · ${escapeHTML([a.source, a.times].filter(Boolean).join(' · '))}${a.until ? ` <span class="status-muted">${escapeHTML(String(a.until))}</span>` : ''}</div>`).join('')
                             : `<div>${escapeHTML(String(alertText))}</div>`;
                         const forecastText = weather.forecast_summary || 'No forecast data available.';
                         const stationLabel = weather.station_id ? `Station ${weather.station_id}` : '';
@@ -1554,10 +1559,14 @@
                     }
 
                     const adminClearForm = document.getElementById('admin-clear-sos-form');
-                    if (adminClearForm) {
+                    if (adminClearForm && formToSubmit !== adminClearForm) {
                         const clearButton = adminClearForm.querySelector('button');
                         const nodeIdInput = adminClearForm.querySelector('input[name="node_id"]');
-                        if (data.active_sos_node_id) {
+                        const incident = (data.active_sos_list || [])[0];
+                        const id = Number(incident && incident.incident_id);
+                        adminClearForm.elements.incident_id.value = id > 0 ? id : '';
+                        clearButton.textContent = id > 0 ? 'Clear SOS #' + id : 'Admin Clear Active SOS';
+                        if (data.active_sos_node_id && id > 0) {
                             nodeIdInput.value = data.active_sos_node_id;
                             clearButton.disabled = false;
                             clearButton.classList.remove('btn-secondary');
@@ -3640,7 +3649,7 @@
             if (adminClearSosForm) {
                 adminClearSosForm.addEventListener('submit', function(e) {
                     e.preventDefault();
-                    showConfirmModal(`Stand down the active SOS from ${gbFormNode(this)}? The sender and responders are told it is over and check-ins stop. Only do this once the person is confirmed safe.`, this);
+                    showConfirmModal(`Stand down SOS #${this.elements.incident_id.value} from ${gbFormNode(this)}? The sender and responders are told it is over and check-ins stop. Only do this once the person is confirmed safe.`, this);
                 });
             }
 

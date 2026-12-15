@@ -78,6 +78,56 @@ class DeliveryPacingTests(tr.DispatcherReviewTests):
             conn.execute("UPDATE failed_dm_queue SET created_at = created_at - ?", (int(seconds),))
 
     # --- 1. airtime pacing --------------------------------------------------------------
+    def _pending_delivery(self):
+        self.core.iface = AckRadio()
+        self.msg.send_meshtastic_message("urgent", destinationId="!a", wantAck=True, priority=True)
+        with mock.patch.object(self.msg, "_pace_after_send"):
+            self.msg._send_one(self.core.send_priority_queue.get_nowait(), 0)
+        self.assertEqual(self.gb_db.mesh_ack_count(), 1)
+        self.assertEqual(self.msg.restore_journaled_messages(), 0)
+        return self.core.iface.callbacks[0]
+
+    def test_tracked_dm_survives_restart_and_implicit_ack(self):
+        callback = self._pending_delivery()
+        self.core.iface.localNode = types.SimpleNamespace(nodeNum=4)
+        callback({"from": 4, "decoded": {"routing": {"errorReason": "NONE"}}})
+        self.msg.process_delivery_events()
+        self.assertEqual(self.gb_db.mesh_ack_count(), 1)
+        callback({"from": 5, "decoded": {"routing": {"errorReason": "NONE"}}})
+        self.msg.process_delivery_events()
+        self.assertEqual(self.gb_db.count_outgoing_mesh(), 0)
+        self.assertEqual(self.gb_db.count_failed_dm_queue(), 0)
+
+    def test_timeout_survives_write_failure_and_late_confirmation(self):
+        callback = self._pending_delivery()
+        with self.gb_db._conn() as conn:
+            conn.execute("UPDATE outgoing_mesh SET ack_deadline = 1")
+        with mock.patch.object(self.gb_db, "add_failed_dm", side_effect=OSError("transient")):
+            with self.assertRaises(OSError):
+                self.msg.process_delivery_events()
+        self.assertEqual(self.gb_db.mesh_ack_count(), 1)
+        self.msg.process_delivery_events()
+        self.assertEqual(self.gb_db.mesh_ack_count(), 0)
+        self.assertEqual(self.gb_db.count_failed_dm_queue(), 1)
+        callback({"from": 5, "decoded": {"routing": {"errorReason": "NONE"}}})
+        self.msg.process_delivery_events()
+        self.assertEqual(self.gb_db.count_failed_dm_queue(), 0)
+
+    def test_late_failure_does_not_revive_confirmed_dm(self):
+        callback = self._pending_delivery()
+        for reason in ("NONE", "NO_ROUTE"):
+            callback({"from": 5, "decoded": {"routing": {"errorReason": reason}}})
+        self.msg.process_delivery_events()
+        self.assertEqual(self.gb_db.count_outgoing_mesh(), 0)
+        self.assertEqual(self.gb_db.count_failed_dm_queue(), 0)
+
+    def test_negative_ack_commits_retry_and_removes_journal(self):
+        callback = self._pending_delivery()
+        callback({"from": 5, "decoded": {"routing": {"errorReason": "NO_ROUTE"}}})
+        self.msg.process_delivery_events()
+        self.assertEqual(self.gb_db.count_outgoing_mesh(), 0)
+        self.assertEqual(self.gb_db.count_failed_dm_queue(), 1)
+
     def test_airtime_matches_meshtastic_presets(self):
         slow, fast = self.airtime.params_for("LONG_SLOW"), self.airtime.params_for("LONG_FAST")
         self.assertTrue(12 < self.airtime.packet_seconds(200, slow) < 14.5)
@@ -85,6 +135,12 @@ class DeliveryPacingTests(tr.DispatcherReviewTests):
         self.assertTrue(self.airtime.is_slow(slow))
         self.assertFalse(self.airtime.is_slow(fast))
         self.assertTrue(self.airtime.is_slow(self.airtime.params_for("LONG_MODERATE")))
+        # Newer presets (meshtastic 2.7.11): LONG_TURBO has its own settings; the firmware
+        # runs LITE_* and NARROW_* with the LONG_FAST settings for now.
+        self.assertEqual(self.airtime.params_for("LONG_TURBO"), (11, 500.0, 8))
+        self.assertFalse(self.airtime.is_slow(self.airtime.params_for("LONG_TURBO")))
+        for name in ("LITE_FAST", "LITE_SLOW", "NARROW_FAST", "NARROW_SLOW"):
+            self.assertEqual(self.airtime.params_for(name), fast)
 
     def test_pacing_covers_the_packet_and_its_confirmation(self):
         self.core.lora_params = self.airtime.params_for("LONG_SLOW")
