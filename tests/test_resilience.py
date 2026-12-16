@@ -38,9 +38,11 @@ class SameDecoderTests(unittest.TestCase):
         h = self.r.parse_same_header("ZCZC-WXR-SVR-019163+0100-3652350-KDVN/NWS-", now)
         self.assertTrue(h["issued"].startswith("2026-12-31T23:50"))
 
-    def test_weekly_test_is_not_an_alert(self):
+    def test_weekly_test_has_clear_alert_wording(self):
         h = self.r.parse_same_header("ZCZC-WXR-RWT-019163+0015-3451000-KDVN/NWS-")
         self.assertTrue(h["is_test"])
+        self.assertEqual(self.r.make_alert(h)["headline"],
+                         "NOAA Weather Radio Weekly Test Received. This is only a NOAA test.")
 
     def test_location_matching(self):
         m = self.r.location_matches
@@ -153,6 +155,25 @@ class ResilienceTests(tr.DispatcherReviewTests):
         self.weather.handle_new_alert_broadcast()
         self.assertEqual(len(sent), 1)
         self.assertIn("NOAA Weather Radio", sent[0])
+
+    def test_noaa_weekly_test_reaches_alert_subscribers_once(self):
+        receiver_module = importlib.import_module("noaa_same_receiver")
+        receiver = receiver_module.Receiver()
+        receiver.fips_codes = ["019163"]
+        sent = []
+        self._patch(self.weather, "_broadcast_to_subscribers_with_optional_wait_warning",
+                    lambda message, category, **kwargs: sent.append((message, category, kwargs)))
+        line = datetime.now(timezone.utc).strftime("ZCZC-WXR-RWT-019163+0030-%j%H%M-KDVN/NWS-")
+        alert = receiver.handle_line(line)
+        self.assertEqual(alert["headline"], receiver_module.WEEKLY_TEST_HEADLINE)
+        self.weather.handle_new_alert_broadcast()
+        self.assertEqual(len(sent), 1)
+        self.assertIn(receiver_module.WEEKLY_TEST_HEADLINE, sent[0][0])
+        self.assertEqual(sent[0][1], "alerts")
+        self.assertTrue(sent[0][2]["priority"])
+        self.assertIsNone(receiver.handle_line(line))
+        self.weather.handle_new_alert_broadcast()
+        self.assertEqual(len(sent), 1)
 
     def test_retry_journal_failure_rolls_back_entire_batch(self):
         for text in ("first", "second"):
@@ -410,7 +431,18 @@ class ResilienceTests(tr.DispatcherReviewTests):
         data = json.load(open(path))
         self.assertEqual(data["channel_url"], "https://meshtastic.org/e/#abc")
         self.assertEqual(data["config"]["lora"]["region"], "US")
+        original = Path(path).read_bytes()
+        stale = time.time() - 17 * 3600
+        os.utime(path, (stale, stale))
+        with mock.patch("google.protobuf.json_format.MessageToDict", fake):
+            self.assertEqual(self.core.export_radio_config(), path)
+        self.assertEqual(Path(path).read_bytes(), original)
+        self.assertGreater(os.stat(path).st_mtime, stale + 3600)
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
         self.core.iface = None
+        os.utime(path, (stale, stale))
+        self.assertIsNone(self.core.export_radio_config())
+        self.assertEqual(os.stat(path).st_mtime, stale)
 
     def test_db_backup_not_world_readable(self):
         path = self.gb_db.create_db_backup(self.settings.AUTO_BACKUP_DIR)

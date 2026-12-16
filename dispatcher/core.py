@@ -920,7 +920,10 @@ def export_radio_config(now=None):
     try:
         with open(path) as f:
             if f.read() == text:
-                return path  # unchanged
+                # The six-hourly check succeeded even when the settings are identical.
+                # Readiness uses this mtime to show when the spare-radio backup was last verified.
+                os.utime(path, None)
+                return path
     except OSError:
         pass
     tmp = f"{path}.tmp"

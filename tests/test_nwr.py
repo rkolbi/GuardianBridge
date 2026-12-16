@@ -115,8 +115,12 @@ class SameDecodingTests(unittest.TestCase):
             rec = self.r.Receiver()
             rec.fips_codes = ["229091"]  # north Howell only
             self.assertIsNone(rec.handle_line(self.header("TOR", "829091")))
+            self.assertIsNone(rec.handle_line(self.header("RWT", "029149")))  # another county
+            self.assertIsNone(rec.handle_line(self.header("RMT", "029091")))  # other tests stay status-only
             rec.fips_codes = ["829091"]
             self.assertIsNotNone(rec.handle_line(self.header("SVR", "829091")))
+            weekly = rec.handle_line(self.header("RWT", "029091"))
+            self.assertEqual(weekly["headline"], self.r.WEEKLY_TEST_HEADLINE)
             self.assertIsNone(rec.handle_line(self.header("RWT", "029091")))
             self.assertEqual(rec.status.data["last_test"], "Required Weekly Test")
 

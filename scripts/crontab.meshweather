@@ -1,5 +1,6 @@
 # GuardianBridge scheduled jobs. Install for the service user (never root):
 #   sudo crontab -u meshweather scripts/crontab.meshweather
+# Radio settings are verified and backed up every six hours by the dispatcher, not cron.
 */5 * * * * umask 0002; /opt/GuardianBridge/.venv/bin/python /opt/GuardianBridge/weather_fetcher.py >> /opt/GuardianBridge/data/cron.log 2>&1
 */5 * * * * umask 0002; /opt/GuardianBridge/.venv/bin/python /opt/GuardianBridge/email_processor.py >> /opt/GuardianBridge/data/cron.log 2>&1
 30 3 * * * /opt/GuardianBridge/.venv/bin/python /opt/GuardianBridge/scripts/copy_backups_to_usb.py >> /opt/GuardianBridge/data/cron.log 2>&1

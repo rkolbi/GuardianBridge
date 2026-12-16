@@ -168,8 +168,9 @@ own **Save NOAA Settings** button (Settings' Save Settings never changes it):
   Alerts name their area (for example, "Tornado Warning for your county (south) until ...").
 * Changes apply within about 10 seconds; no restart. The Readiness card shows the station and
   "(auto)" or "(manual)".
-* Check: on the weekly test (normally Wednesday 11:00 to 12:00) the Readiness card's "last
-  weekly test" updates. If not, try the next-strongest channel or move the antenna.
+* Check: on the weekly test (normally Wednesday 11:00 to 12:00), alert subscribers receive
+  "NOAA Weather Radio Weekly Test Received. This is only a NOAA test." for matching county codes,
+  and the Readiness card's "last weekly test" updates. If not, try the next-strongest channel or move the antenna.
 * **"No station" (amber NOAA light)**: only static heard for 15 minutes; radio alerts will not
   arrive. Check the antenna (vertical, clear of metal) and its cable, listen with the Weather
   radio button, then **Scan now**. Admins get one notice, and another when the station is back.
@@ -387,6 +388,7 @@ is not running" warning.
 | What | Where | When |
 |---|---|---|
 | Database | `/opt/GuardianBridge/AutoBackUp/` (last 56 kept) | every 6 hours |
+| Radio settings | `/opt/GuardianBridge/AutoBackUp/radio_config_backup.json` | verified every 6 hours by the dispatcher |
 | Database, radio settings, `.env` | `/mnt/USB/GuardianBridge-backups/` (30 days) | nightly 03:30 |
 | Rebuild kit | External backup directory, `rebuild_kit_YYYYMMDD.tar.gz` | Nightly with USB copy |
 | Restore test | `data/restore_drill.json` | 04:15 in the supplied crontab |

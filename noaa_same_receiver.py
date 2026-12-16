@@ -52,6 +52,7 @@ RESCAN_INTERVAL_SECONDS = 6 * 3600
 # Every NWR-SAME event code (https://www.weather.gov/nwr/eventcodes) plus the national EAS codes
 # (47 CFR 11.31). Codes the NWS adds later are still decoded and named by their last letter.
 TEST_EVENTS = {"RWT", "RMT", "DMO", "NPT", "NIC", "NMN", "ADR", "NAT", "NST"}
+WEEKLY_TEST_HEADLINE = "NOAA Weather Radio Weekly Test Received. This is only a NOAA test."
 EVENT_NAMES = {
     "TOR": "Tornado Warning", "TOA": "Tornado Watch", "SVR": "Severe Thunderstorm Warning",
     "SVA": "Severe Thunderstorm Watch", "SVS": "Severe Weather Statement", "SPS": "Special Weather Statement",
@@ -211,7 +212,8 @@ def make_alert(header):
         "id": f"same:{header['event_code']}:{header['issued']}:{','.join(sorted(header['locations']))}",
         "event": header["event"],
         "event_code": header["event_code"],
-        "headline": f"{header['event']}{' for ' + area if area else ''} until {until} (NOAA Weather Radio)",
+        "headline": (WEEKLY_TEST_HEADLINE if header["event_code"] == "RWT" else
+                     f"{header['event']}{' for ' + area if area else ''} until {until} (NOAA Weather Radio)"),
         "areas": area,
         "originator": header.get("originator_name", header.get("originator", "")),
         "severity": "Severe" if header["event_code"] in SEVERE_EVENTS else "Moderate",
@@ -517,10 +519,11 @@ class Receiver:
             return None
         self.status.update(last_message_at=datetime.now(timezone.utc).isoformat(), last_message=header["raw"])
         if header["is_test"]:
-            self.recent[header["raw"]] = ts
             logging.info(f"Heard {header['event']} ({header['event_code']}) from {header['sender']}.")
             self.status.update(last_test_at=datetime.now(timezone.utc).isoformat(), last_test=header["event"])
-            return None
+            if header["event_code"] != "RWT":
+                self.recent[header["raw"]] = ts
+                return None
         if not location_matches(header["locations"], self.fips_codes):
             logging.info(f"Ignoring {header['event']} for other areas: {describe_locations(header['locations'])}")
             return None

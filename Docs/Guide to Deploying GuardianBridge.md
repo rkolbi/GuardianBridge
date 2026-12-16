@@ -192,8 +192,10 @@ MAP > Radio, last card "NOAA Weather Radio receiver (RTL-SDR)" (own Save NOAA Se
   With both `False`, `rtl_fm` feeds the decoder directly as before. Restart `guardianbridge-noaa`
   after changing either.
 
-Check reception: the receiver logs the station's Required Weekly Test, and admins are told if
-no weekly test has been heard for 8 days. Decode a recorded line by hand with
+Check reception: a Required Weekly Test (RWT) for the configured SAME county codes is sent
+to alert subscribers as "NOAA Weather Radio Weekly Test Received. This is only a NOAA test."
+The receiver also records the last test heard, and admins are told if no weekly test has
+been heard for 8 days. Other test codes are logged without a subscriber alert. Decode a recorded line by hand with
 `echo "ZCZC-WXR-TOR-019163+0030-3451030-KDVN/NWS-" | .venv/bin/python noaa_same_receiver.py --parse`.
 
 *Choose the station and county codes in MAP > Radio > NOAA Weather Radio receiver (the stations near the gateway are listed with the counties they serve).*
