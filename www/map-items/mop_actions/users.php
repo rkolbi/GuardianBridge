@@ -50,7 +50,7 @@ if (!defined('GB_MOP')) { http_response_code(404); exit; } // part of mop.php: n
                 if (save_subscribers('', $subscribers)) {
                     $message = "User '" . $subscribers[$node_id]['name'] . "' updated successfully.";
                 } else {
-                    $error = 'Failed to update user. Please check server logs.';
+                    $error = gb_subscriber_save_error('Failed to update user. Please check server logs.');
                 }
             }
         }
@@ -74,7 +74,7 @@ if (!defined('GB_MOP')) { http_response_code(404); exit; } // part of mop.php: n
                     if (save_subscribers('', $subscribers)) {
                         $message = "User '$node_id' added successfully.";
                     } else {
-                        $error = 'Failed to add user. Please check server logs.';
+                        $error = gb_subscriber_save_error('Failed to add user. Please check server logs.');
                     }
                 } else {
                     $error = "User '$node_id' already exists.";

@@ -911,8 +911,7 @@ function get_subscribers($file_path) {
 
 function save_subscribers($file_path, $data) {
     ksort($data);
-    gb_replace_subscribers($data);
-    return true;
+    return gb_replace_subscribers($data);
 }
 
 function get_dispatcher_jobs($file_path) {

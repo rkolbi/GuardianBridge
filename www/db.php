@@ -44,6 +44,7 @@ function gb_db_schema_ready(PDO $pdo) {
         'command_jobs',
         'audit_log',
         'login_failures',
+        'gb_meta',
     ];
 
     try {
@@ -53,6 +54,17 @@ function gb_db_schema_ready(PDO $pdo) {
         $row = $stmt->fetch(PDO::FETCH_ASSOC);
         $count = intval($row['cnt'] ?? 0);
         if ($count !== count($required_tables)) {
+            return false;
+        }
+
+        $keys = $pdo->query("SELECT key FROM gb_meta WHERE key IN ('subscribers_rev', 'node_status_rev', 'dispatcher_jobs_rev')")
+                    ->fetchAll(PDO::FETCH_COLUMN);
+        if (count($keys) !== 3) {
+            return false;
+        }
+        $triggers = $pdo->query("SELECT name FROM sqlite_master WHERE type = 'trigger' AND (name LIKE 'subscribers_rev_%' OR name LIKE 'node_status_rev_%' OR name LIKE 'dispatcher_jobs_rev_%')")
+                        ->fetchAll(PDO::FETCH_COLUMN);
+        if (count($triggers) !== 9) {
             return false;
         }
 
@@ -121,6 +133,14 @@ function gb_init_db(PDO $pdo) {
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_sos_log_active ON sos_log(active)');
     $pdo->exec('CREATE TABLE IF NOT EXISTS dispatcher_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, position INTEGER NOT NULL, data_json TEXT NOT NULL, updated_at INTEGER NOT NULL)');
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_dispatcher_jobs_position ON dispatcher_jobs(position)');
+    $pdo->exec('CREATE TABLE IF NOT EXISTS gb_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL DEFAULT 0)');
+    foreach (['subscribers', 'node_status', 'dispatcher_jobs'] as $table) {
+        $key = $table . '_rev';
+        $pdo->prepare('INSERT OR IGNORE INTO gb_meta (key, value) VALUES (?, 0)')->execute([$key]);
+        foreach (['insert', 'update', 'delete'] as $event) {
+            $pdo->exec("CREATE TRIGGER IF NOT EXISTS {$table}_rev_{$event} AFTER " . strtoupper($event) . " ON {$table} BEGIN UPDATE gb_meta SET value = value + 1 WHERE key = '{$key}'; END");
+        }
+    }
     $pdo->exec('CREATE TABLE IF NOT EXISTS outgoing_emails (id INTEGER PRIMARY KEY AUTOINCREMENT, data_json TEXT NOT NULL, created_at INTEGER NOT NULL)');
     $pdo->exec('CREATE TABLE IF NOT EXISTS outgoing_emails_quarantine (id INTEGER PRIMARY KEY AUTOINCREMENT, data_json TEXT NOT NULL, reason TEXT NOT NULL, created_at INTEGER NOT NULL)');
     $pdo->exec('CREATE TABLE IF NOT EXISTS failed_dm_queue (id INTEGER PRIMARY KEY AUTOINCREMENT, data_json TEXT NOT NULL, created_at INTEGER NOT NULL)');
@@ -154,9 +174,8 @@ function gb_init_db(PDO $pdo) {
     }
 }
 
-// Snapshot of subscribers as last loaded by this request. gb_replace_subscribers()
-// compares against it and writes only the rows this request changed, so it cannot
-// overwrite changes the dispatcher (or another browser) saved in the meantime.
+// Snapshot of subscribers as last loaded by this request. Saves apply the changed
+// fields to the latest row while holding the SQLite write lock.
 $GLOBALS['gb_subscribers_snapshot'] = null;
 
 function gb_load_subscribers() {
@@ -204,51 +223,109 @@ function gb_load_subscribers_by_ids(array $node_ids) {
     return $data;
 }
 
-function gb_replace_subscribers(array $subs) {
-    $pdo = gb_db();
-    $snapshot = $GLOBALS['gb_subscribers_snapshot'] ?? null;
-    $now = time();
+class GBSubscriberConflict extends RuntimeException {}
 
-    if (!is_array($snapshot)) {
-        // No earlier load in this request: we cannot tell what changed, so fall back
-        // to a full replace (previous behavior).
-        $pdo->beginTransaction();
-        try {
-            $pdo->exec('DELETE FROM subscribers');
-            $stmt = $pdo->prepare('INSERT OR REPLACE INTO subscribers (node_id, data_json, updated_at) VALUES (?, ?, ?)');
-            foreach ($subs as $node_id => $data) {
-                $stmt->execute([(string)$node_id, json_encode($data), $now]);
-            }
-            $pdo->commit();
-        } catch (Throwable $e) {
-            $pdo->rollBack();
-            throw $e;
+function gb_merge_subscriber_fields(array $before, array $after, array $current) {
+    foreach (array_unique(array_merge(array_keys($before), array_keys($after))) as $key) {
+        $had = array_key_exists($key, $before);
+        $has = array_key_exists($key, $after);
+        if ($had === $has && (!$had || $before[$key] === $after[$key])) {
+            continue;
         }
-        $GLOBALS['gb_subscribers_snapshot'] = $subs;
-        return;
+        $exists = array_key_exists($key, $current);
+        if ($had && $has && $exists && is_array($before[$key]) && is_array($after[$key])
+            && is_array($current[$key]) && (!array_is_list($before[$key]) || !array_is_list($after[$key]))) {
+            $current[$key] = gb_merge_subscriber_fields($before[$key], $after[$key], $current[$key]);
+            continue;
+        }
+        if ($exists !== $had || ($exists && $current[$key] !== $before[$key])) {
+            // A second writer already made the exact requested change; otherwise ask
+            // the operator to reload instead of silently discarding that writer's edit.
+            if ($exists === $has && (!$has || $current[$key] === $after[$key])) {
+                continue;
+            }
+            throw new GBSubscriberConflict('Subscriber field changed during edit.');
+        }
+        if ($has) {
+            $current[$key] = $after[$key];
+        } else {
+            unset($current[$key]);
+        }
+    }
+    return $current;
+}
+
+function gb_replace_subscribers(array $subs) {
+    $GLOBALS['gb_subscriber_save_conflict'] = false;
+    $snapshot = $GLOBALS['gb_subscribers_snapshot'] ?? null;
+    if (!is_array($snapshot)) {
+        error_log('GuardianBridge: subscriber save refused without a loaded snapshot.');
+        return false;
     }
 
-    $pdo->beginTransaction();
+    $pdo = gb_db();
+    $now = time();
+    $locked = false;
     try {
+        // BEGIN IMMEDIATE takes the write lock before reading current rows, matching
+        // the dispatcher's atomic subscriber updates.
+        $pdo->exec('BEGIN IMMEDIATE');
+        $locked = true;
+        $select = $pdo->prepare('SELECT data_json FROM subscribers WHERE node_id = ?');
         $upsert = $pdo->prepare('INSERT OR REPLACE INTO subscribers (node_id, data_json, updated_at) VALUES (?, ?, ?)');
         $delete = $pdo->prepare('DELETE FROM subscribers WHERE node_id = ?');
         foreach ($subs as $node_id => $data) {
             $node_id = (string)$node_id;
-            if (!array_key_exists($node_id, $snapshot) || $snapshot[$node_id] !== $data) {
-                $upsert->execute([$node_id, json_encode($data), $now]);
+            $had = array_key_exists($node_id, $snapshot);
+            if ($had && $snapshot[$node_id] === $data) {
+                continue;
             }
-        }
-        foreach ($snapshot as $node_id => $_unused) {
-            if (!array_key_exists($node_id, $subs)) {
-                $delete->execute([(string)$node_id]);
+            $select->execute([$node_id]);
+            $raw = $select->fetchColumn();
+            if (!$had && $raw !== false) {
+                throw new GBSubscriberConflict('Subscriber was added during edit.');
             }
+            if ($had && $raw === false) {
+                throw new GBSubscriberConflict('Subscriber was deleted during edit.');
+            }
+            $current = $raw === false ? [] : json_decode($raw, true);
+            if (!is_array($current)) {
+                throw new GBSubscriberConflict('Subscriber data changed during edit.');
+            }
+            $merged = $had ? gb_merge_subscriber_fields($snapshot[$node_id], $data, $current) : $data;
+            $upsert->execute([$node_id, json_encode($merged), $now]);
+            $subs[$node_id] = $merged;
         }
-        $pdo->commit();
+        foreach ($snapshot as $node_id => $before) {
+            if (array_key_exists($node_id, $subs)) {
+                continue;
+            }
+            $select->execute([(string)$node_id]);
+            $raw = $select->fetchColumn();
+            if ($raw !== false && json_decode($raw, true) !== $before) {
+                throw new GBSubscriberConflict('Subscriber changed during deletion.');
+            }
+            $delete->execute([(string)$node_id]);
+        }
+        $pdo->exec('COMMIT');
+        $locked = false;
+    } catch (GBSubscriberConflict $e) {
+        if ($locked) { $pdo->exec('ROLLBACK'); }
+        $GLOBALS['gb_subscriber_save_conflict'] = true;
+        error_log('GuardianBridge: ' . $e->getMessage());
+        return false;
     } catch (Throwable $e) {
-        $pdo->rollBack();
+        if ($locked) { $pdo->exec('ROLLBACK'); }
         throw $e;
     }
     $GLOBALS['gb_subscribers_snapshot'] = $subs;
+    return true;
+}
+
+function gb_subscriber_save_error($fallback) {
+    return !empty($GLOBALS['gb_subscriber_save_conflict'])
+        ? 'This user changed while you were editing. Reload the page and try again.'
+        : $fallback;
 }
 
 function gb_delete_subscriber($node_id) {
@@ -258,15 +335,18 @@ function gb_delete_subscriber($node_id) {
 }
 
 function gb_get_subscribers_mtime() {
-    $pdo = gb_db();
-    $row = $pdo->query('SELECT MAX(updated_at) AS mtime FROM subscribers')->fetch(PDO::FETCH_ASSOC);
-    return intval($row['mtime'] ?? 0);
+    // Kept under the old name for existing API fields and browser clients.
+    return gb_feed_revision('subscribers_rev');
 }
 
 function gb_get_node_status_mtime() {
-    $pdo = gb_db();
-    $row = $pdo->query('SELECT MAX(updated_at) AS mtime FROM node_status')->fetch(PDO::FETCH_ASSOC);
-    return intval($row['mtime'] ?? 0);
+    return gb_feed_revision('node_status_rev');
+}
+
+function gb_feed_revision($key) {
+    $stmt = gb_db()->prepare('SELECT value FROM gb_meta WHERE key = ?');
+    $stmt->execute([(string)$key]);
+    return intval($stmt->fetchColumn() ?: 0);
 }
 
 function gb_load_node_statuses() {
@@ -391,9 +471,7 @@ function gb_load_dispatcher_jobs() {
 }
 
 function gb_get_dispatcher_jobs_mtime() {
-    $pdo = gb_db();
-    $row = $pdo->query('SELECT MAX(updated_at) AS mtime FROM dispatcher_jobs')->fetch(PDO::FETCH_ASSOC);
-    return intval($row['mtime'] ?? 0);
+    return gb_feed_revision('dispatcher_jobs_rev');
 }
 
 function gb_replace_dispatcher_jobs(array $jobs) {

@@ -60,7 +60,7 @@ if (!defined('GB_MAP')) { http_response_code(404); exit; } // part of map.php: n
                     if (save_subscribers($subscribers_file, $subscribers)) {
                         $message = "User '" . $subscribers[$node_id]['name'] . "' updated successfully.";
                     } else {
-                        $error = "Failed to update user. Please check server logs.";
+                        $error = gb_subscriber_save_error("Failed to update user. Please check server logs.");
                     }
                 }
             }
@@ -98,7 +98,7 @@ if (!defined('GB_MAP')) { http_response_code(404); exit; } // part of map.php: n
                     if (save_subscribers($subscribers_file, $subscribers)) {
                         $message = "User '$node_id' added successfully.";
                     } else {
-                        $error = "Failed to add user. Please check server logs.";
+                        $error = gb_subscriber_save_error("Failed to add user. Please check server logs.");
                     }
                     }
                 } else {
@@ -117,7 +117,7 @@ if (!defined('GB_MAP')) { http_response_code(404); exit; } // part of map.php: n
                 if (save_subscribers($subscribers_file, $subscribers)) {
                     $message = "Password cleared for '$node_id'.";
                 } else {
-                    $error = "Failed to clear user password. Please check server logs.";
+                    $error = gb_subscriber_save_error("Failed to clear user password. Please check server logs.");
                 }
             } else {
                 $error = "User '$node_id' not found.";
@@ -132,7 +132,7 @@ if (!defined('GB_MAP')) { http_response_code(404); exit; } // part of map.php: n
                 if (save_subscribers($subscribers_file, $subscribers)) {
                     $message = "User '$node_id' deleted successfully.";
                 } else {
-                    $error = "Failed to delete user. Please check server logs.";
+                    $error = gb_subscriber_save_error("Failed to delete user. Please check server logs.");
                 }
             }
         }

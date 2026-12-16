@@ -4,6 +4,18 @@
 
 For a running gateway, use **Upgrading an existing installation** below. Sections 1–7 describe a new Debian-style installation. The examples assume the service account `meshweather`, web group `www-data`, a reviewed source tree and a web document root of `/var/www`. Substitute the configured document root on other hosts.
 
+## Fresh-install script
+
+From a reviewed checkout on a fresh Debian-style host with Python 3.11 or newer, run:
+
+```bash
+sudo bash scripts/install_guardianbridge.sh
+```
+
+The installer installs OS packages and the pinned Python environment, prompts for the MAP administrator password and gateway coordinates, creates the service account and database, configures Apache at `/var/www`, and installs systemd services and cron jobs. It also installs the NOAA RTL-SDR tools, USB permissions and receiver service by default; the service waits if no dongle is attached. It refuses to replace an existing GuardianBridge installation. Use `--env-file /path/to/configured.env` for unattended setup; the file must include `ADMIN_USERNAME`, a PHP `ADMIN_PASSWORD_HASH`, `LATITUDE`, and `LONGITUDE`. Use `--no-start` to connect the radios before starting services. Email cron runs only when credentials are configured. External USB backup jobs require a mounted drive and separate setup in section 7. Finish with the validation in section 8.
+
+If the installer stops partway through, rerun it from the **same source checkout** with `sudo bash scripts/install_guardianbridge.sh --resume`. Add `--env-file /path/to/configured.env` if the first run stopped before writing `.env` and you need unattended setup. Resume repeats package installation and refreshes managed application and web files, while keeping an existing `.env`, database, and backups. It will refuse to overwrite a crontab that differs from the installer template. The root-owned progress marker at `/var/lib/guardianbridge-installer/in-progress` is moved to `completed` only after installation succeeds; an existing installation without that marker cannot use `--resume`.
+
 ## Upgrading an existing installation
 
 1. Record the current service user, interpreter, settings, enabled units, web root and installed version. Check the dispatcher heartbeat, radio state and firmware update status.

@@ -163,6 +163,21 @@ def init_db():
             """
         )
         conn.execute("CREATE INDEX IF NOT EXISTS idx_dispatcher_jobs_position ON dispatcher_jobs(position)")
+        # PHP feeds use these counters for ETags and change detection. Triggers
+        # cover writes from both the dispatcher and web panels, including deletes
+        # and multiple writes in one second.
+        for table, key in (("node_status", "node_status_rev"), ("dispatcher_jobs", "dispatcher_jobs_rev")):
+            conn.execute("INSERT OR IGNORE INTO gb_meta (key, value) VALUES (?, 0)", (key,))
+            for event in ("INSERT", "UPDATE", "DELETE"):
+                conn.execute(
+                    f"""
+                    CREATE TRIGGER IF NOT EXISTS {table}_rev_{event.lower()}
+                    AFTER {event} ON {table}
+                    BEGIN
+                        UPDATE gb_meta SET value = value + 1 WHERE key = '{key}';
+                    END
+                    """
+                )
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS outgoing_emails (

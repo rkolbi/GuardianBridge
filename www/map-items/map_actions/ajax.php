@@ -152,7 +152,7 @@ if (isset($_POST['ajax']) && $_POST['ajax'] === 'true') {
                             ['ops_notes_len' => strlen($ops_notes)]
                         );
                     } else {
-                        $response['message'] = 'Failed to save Ops Notes. Please check server logs.';
+                        $response['message'] = gb_subscriber_save_error('Failed to save Ops Notes. Please check server logs.');
                     }
                 }
             }

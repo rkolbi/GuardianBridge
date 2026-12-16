@@ -385,7 +385,7 @@ This section summarizes the installation and links to the complete deployment pr
 
 ### Installation sequence
 
-Follow the [deployment guide](Guide%20to%20Deploying%20GuardianBridge.md) for the complete procedure, including the systemd unit, PHP sessions, permissions, scheduled jobs and optional NOAA receiver. Use the following checklist to review a new installation.
+On a fresh Debian-style host with Python 3.11 or newer, run `sudo bash scripts/install_guardianbridge.sh` from a reviewed checkout. It installs OS and pinned Python dependencies before configuring the app, Apache, the NOAA RTL-SDR receiver, services and scheduled jobs. If the install fails, rerun the same checkout with `--resume`; it preserves the generated `.env`, database, and backups. See the [deployment guide](Guide%20to%20Deploying%20GuardianBridge.md) for options, validation and the manual procedure. Use the following checklist to review a new installation.
 
 1. Install the source under `/opt/GuardianBridge`, create a dedicated service account and build the pinned `.venv`. Use the same interpreter for the dispatcher and scheduled helpers.
 2. Create `.env` from `.env.example` only for a new installation. Set the administrator username and password hash, location and optional email settings.
