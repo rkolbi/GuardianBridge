@@ -84,9 +84,20 @@ class SelfHealingTests(tr.DispatcherReviewTests):
         self.core.beat("sender")
         self.core.beat("task:slow", stale_after=7200)
         self.assertEqual(self.core.stale_workers(), [])
-        later = time.time() + 700
+        later = time.monotonic() + 700
         self.assertEqual(self.core.stale_workers(later), ["sender"])
-        self.assertEqual(self.core.stale_workers(time.time() + 8000), ["sender", "task:slow"])
+        self.assertEqual(self.core.stale_workers(time.monotonic() + 8000), ["sender", "task:slow"])
+
+    def test_wall_clock_jump_does_not_look_like_a_hang(self):
+        # A computer without a clock battery boots offline, then a time server moves the clock
+        # hours ahead: the workers are fine and must not be reported hung (no restart).
+        self.core.beat("sender")
+        self.core.beat("task:radio", stale_after=600)
+        self.core.note_radio_rx()
+        real = time.time
+        with mock.patch.object(time, "time", lambda: real() + 6 * 3600):
+            self.assertEqual(self.core.stale_workers(), [])
+            self.assertLess(self.health.radio_silence_seconds(), 60)
 
     def test_sd_notify_reaches_systemd_socket(self):
         with tempfile.TemporaryDirectory() as d:

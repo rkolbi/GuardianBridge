@@ -10,6 +10,27 @@ The configured version remains **v1.6.0**. This update adds nullable SQLite colu
 - MAP and MOP show queue counts, delivery outcomes, reasons for degraded operation, deployment information and backup evidence. Weather alerts include source, issue time and expiration.
 - Release manifests now include a SHA-256 digest for every archived file. The [quick reference](Docs/QUICK_REFERENCE.md) covers incident selection and welfare replies.
 
+### December 17, 2026 · Clock and installer review
+
+- **Fix:** a clock corrected by a time server (a computer without a clock battery that booted offline after a power cut) made the dispatcher's watchdog think every worker had hung, so it restarted and logged a fault. The watchdog and the "radio hears nothing" check now time intervals with a clock that never jumps.
+- **MAP warns when the clock may be wrong:** "The system clock may be wrong" appears under the health lights when the clock is not synchronized and either the gateway radio's clock (set from the mesh) disagrees by 10 minutes or more, or the clock is earlier than the gateway's last recorded activity. An offline but correct clock (a desktop or server with its clock battery) does not trigger it.
+- **The installer detects the computer:** Raspberry Pi model, other single-board computers, desktop or server PCs, virtual machines and containers; the operating system, processor type, memory, free space, system drive and clock. It stops on unsupported systems, installs compiler tools only where needed (not on x86-64 or ARM64, saving several hundred MB on a Pi), adds a time-sync service when none is present, and prints advice for that computer (SD card, clock battery, 32-bit OS, virtual machine USB pass-through, low memory or disk).
+- Docs: **Keep the clock right** in the deployment guide; the 64-bit Raspberry Pi OS is recommended.
+- The manual backup tool closes its database connections; the tests no longer leave an empty folder in the system temp folder.
+
+### December 17, 2026 · Small-computer footprint
+
+No database changes. Install the new service files (`sudo systemctl daemon-reload`), then restart the dispatcher and the NOAA receiver (check for an active SOS first).
+
+- Finished community stock listings and their history are deleted 90 days after they finished (`STOCK_HISTORY_DAYS`, 0 keeps them). Items still out on loan are kept.
+- Automatic backups are kept in tiers: the newest 8 (2 days at one every 6 hours), then one per day for 14 days (`AUTO_BACKUP_RECENT`, `AUTO_BACKUP_DAILY_DAYS`). About 20 files instead of 56, with the same 14-day reach. The nightly USB copy (one per day, 30 days) is unchanged.
+- Automatic backups together use at most 500 MB (`AUTO_BACKUP_MAX_MB`); the oldest go first and the newest is always kept. A backup is skipped, with a warning, when it would leave less than 200 MB free for the live database.
+- The dispatcher is capped at 256 MB and the NOAA receiver at 128 MB of memory (they normally use about 50 and 30 MB). A service that reaches its cap is restarted instead of starving the whole computer. When memory runs short, the kernel stops other programs before them.
+- The docs now recommend a USB SSD instead of a microSD card on a Raspberry Pi ([deployment guide](Docs/Guide%20to%20Deploying%20GuardianBridge.md#raspberry-pi-use-an-ssd-not-an-sd-card)).
+- The installer limits Apache to about one worker per 80 MB of RAM and caps the system log, for Raspberry Pi installs.
+- MAP and MOP chat show the @tag buttons (SOS, ADMIN, ...) again. When no subscriber had changed since the December 15 update, a newly opened panel never received the subscriber list, so only "Channel" appeared; the same fix makes a new install show its nodes and broadcasts on first load.
+- Tests remove the temporary folders they create. On systems where `/tmp` is in RAM, repeated test runs had filled memory and swap.
+
 ### December 16, 2026 · Review refinements
 
 No database changes. Deploy the dispatcher, weather job and web files together, restart the dispatcher (check for an active SOS first), then reload MAP and MOP once.

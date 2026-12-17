@@ -27,8 +27,11 @@ usage() {
     cat <<'EOF'
 Usage: sudo bash scripts/install_guardianbridge.sh [--env-file FILE] [--no-start] [--resume]
 
-Run this from a reviewed GuardianBridge checkout on a fresh Debian-style
-host with Python 3.11 or newer. The script installs apt and pinned Python
+Run this from a reviewed GuardianBridge checkout on a fresh Debian-family
+host (Debian, Ubuntu, Raspberry Pi OS, DietPi, Armbian...) with Python 3.11
+or newer: a desktop or server PC, a virtual machine, or a single-board
+computer such as a Raspberry Pi. It detects the computer first and adapts
+(build tools only where needed, advice for the hardware found). It installs apt and pinned Python
 dependencies, the app, Apache/PHP panels, systemd units, and scheduled jobs.
 The NOAA RTL-SDR receiver, decoder, and browser audio encoder are installed
 and enabled by default. The receiver waits if no dongle is attached.
@@ -91,8 +94,19 @@ else
     [[ ! -e /etc/systemd/system/guardianbridge.service ]] || die 'guardianbridge.service already exists.'
     [[ ! -e /etc/apache2/sites-available/guardianbridge.conf ]] || die 'Apache guardianbridge.conf already exists.'
 fi
-command -v apt-get >/dev/null || die 'This installer requires apt-get on a Debian-style host.'
-command -v systemctl >/dev/null || die 'This installer requires systemd.'
+log 'Checking this computer'
+# shellcheck source=scripts/machine_profile.sh
+source "$SCRIPT_DIR/machine_profile.sh"
+gb_detect_machine
+gb_print_machine
+if ! command -v apt-get >/dev/null || ((MACHINE_DEBIAN_LIKE == 0)); then
+    die "This installer supports Debian-family systems (Debian, Ubuntu, Raspberry Pi OS, DietPi, Armbian). Found: $MACHINE_OS."
+fi
+command -v systemctl >/dev/null && [[ -d /run/systemd/system ]] \
+    || die 'This installer requires systemd as the running init system.'
+((MACHINE_FREE_MB == 0 || MACHINE_FREE_MB >= 700)) \
+    || die "Only $MACHINE_FREE_MB MB free under /opt; the install needs about 700 MB (2 GB recommended)."
+gb_print_advice
 if ((RESUME)) && [[ -f $APP_DIR/.env ]]; then
     ENV_SOURCE=
 fi
@@ -122,10 +136,19 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update
 packages=(
     ca-certificates git curl rsync cron logrotate acl udev kmod
-    python3 python3-venv python3-dev build-essential pkg-config libffi-dev libssl-dev rustc cargo
+    python3 python3-venv
     sqlite3 apache2 libapache2-mod-php php-cli php-sqlite3
     rtl-sdr multimon-ng ffmpeg
 )
+# amd64 and arm64 get every pinned Python package ready-made; elsewhere (32-bit ARM, RISC-V...)
+# some are compiled, which needs the build tools (several hundred MB, so only where needed).
+if ((MACHINE_PREBUILT == 0)); then
+    packages+=(python3-dev build-essential pkg-config libffi-dev libssl-dev rustc cargo)
+fi
+# Keep the clock set from the internet whenever it is reachable (see dispatcher/clock.py).
+if [[ -z $MACHINE_TIMESYNC && $MACHINE_KIND != container ]]; then
+    packages+=(systemd-timesyncd)
+fi
 apt-get install -y --no-install-recommends "${packages[@]}"
 php -r 'exit(extension_loaded("pdo_sqlite") ? 0 : 1);' || die 'PHP PDO SQLite extension is unavailable.'
 for program in rtl_fm multimon-ng ffmpeg; do
@@ -266,6 +289,25 @@ if [[ -e /etc/apache2/sites-enabled/000-default.conf ]]; then
     a2dissite 000-default.conf >/dev/null
 fi
 a2ensite guardianbridge.conf >/dev/null
+
+# Small computers (a Raspberry Pi has 1-8 GB): each Apache/PHP worker holds about 15-20 MB, and
+# Apache's default of 150 workers could use 3 GB under a burst of panel requests. Allow about
+# one worker per 80 MB of RAM (10 to 40), and recycle workers so slow leaks cannot build up.
+mem_mb=$(awk '/^MemTotal:/ {print int($2 / 1024)}' /proc/meminfo)
+workers=$(( mem_mb / 80 ))
+(( workers < 10 )) && workers=10
+(( workers > 40 )) && workers=40
+cat > /etc/apache2/conf-available/guardianbridge-limits.conf <<LIMITS
+# Written by install_guardianbridge.sh for a ${mem_mb} MB computer.
+<IfModule mpm_prefork_module>
+    StartServers            2
+    MinSpareServers         2
+    MaxSpareServers         4
+    MaxRequestWorkers       ${workers}
+    MaxConnectionsPerChild  1000
+</IfModule>
+LIMITS
+a2enconf guardianbridge-limits >/dev/null
 apache2ctl configtest
 systemctl enable --now apache2.service
 systemctl reload apache2.service
@@ -338,6 +380,14 @@ else
     crontab -u "$SERVICE_USER" "$cron_tmp"
 fi
 install -m 0644 "$APP_DIR/scripts/logrotate.guardianbridge" /etc/logrotate.d/guardianbridge
+# Keep the system log small on an SD card (and in RAM when the journal is not persistent).
+if [[ ! -e /etc/systemd/journald.conf.d/50-guardianbridge.conf ]]; then
+    install -d -m 0755 /etc/systemd/journald.conf.d
+    printf '%s\n' '# Written by install_guardianbridge.sh: limit the system log size.' '[Journal]' \
+        'SystemMaxUse=100M' 'RuntimeMaxUse=32M' 'MaxRetentionSec=1month' \
+        > /etc/systemd/journald.conf.d/50-guardianbridge.conf
+    systemctl restart systemd-journald.service || true
+fi
 systemctl enable --now cron.service
 
 if ((NO_START)); then
@@ -362,3 +412,4 @@ fi
 printf 'Configure email and a mounted external backup drive later if needed.\n'
 printf 'NOAA receiver status: '
 systemctl is-active guardianbridge-noaa.service || true
+gb_print_advice

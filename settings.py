@@ -217,8 +217,15 @@ SOS_CHECKIN_MAX_ATTEMPTS = _getenv_int("SOS_CHECKIN_MAX_ATTEMPTS", 3)
 TEMP_GROUP_TTL_DAYS = _getenv_int("TEMP_GROUP_TTL_DAYS", 14)
 # Automatic DB backup interval in hours (0 disables periodic backups).
 AUTO_BACKUP_INTERVAL_HOURS = _getenv_int("AUTO_BACKUP_INTERVAL_HOURS", 6)
-# Number of automatic DB backups to keep in AUTO_BACKUP_DIR (oldest are deleted). 0 = keep all.
+# Automatic DB backups are kept in tiers: the newest AUTO_BACKUP_RECENT (2 days at one every 6 hours),
+# then the newest one of each day for AUTO_BACKUP_DAILY_DAYS days. Older ones are deleted.
+AUTO_BACKUP_RECENT = max(1, _getenv_int("AUTO_BACKUP_RECENT", 8))
+AUTO_BACKUP_DAILY_DAYS = max(0, _getenv_int("AUTO_BACKUP_DAILY_DAYS", 14))
+# Upper limit on the number of automatic backups kept in AUTO_BACKUP_DIR. 0 = no count limit.
 AUTO_BACKUP_KEEP = _getenv_int("AUTO_BACKUP_KEEP", 56)
+# The automatic backups together may use at most this many MB; the oldest are deleted first (the newest
+# is always kept). 0 = no size limit. Protects small SD cards when the database grows.
+AUTO_BACKUP_MAX_MB = max(0, _getenv_int("AUTO_BACKUP_MAX_MB", 500))
 # Consecutive radio send failures (serial/IO errors) before the dispatcher exits so systemd restarts it.
 RADIO_MAX_CONSECUTIVE_SEND_FAILURES = _getenv_int("RADIO_MAX_CONSECUTIVE_SEND_FAILURES", 5)
 
@@ -287,6 +294,9 @@ STOCK_NEED_HOURS = max(1, _getenv_int("STOCK_NEED_HOURS", 72))
 STOCK_BORROW_DAYS = max(1, _getenv_int("STOCK_BORROW_DAYS", 7))
 # Stock mode (after sending STOCK) ends after this many idle minutes.
 STOCK_MODE_TIMEOUT_MINUTES = max(1, _getenv_int("STOCK_MODE_TIMEOUT_MINUTES", 10))
+# Finished stock listings (handed over, returned, fulfilled, expired, removed, lost) and their history
+# are deleted this many days after they finished, so the database and its backups stay small. 0 keeps them.
+STOCK_HISTORY_DAYS = max(0, _getenv_int("STOCK_HISTORY_DAYS", 90))
 # Words that may not be offered or requested (comma-separated, e.g. "firearm, ammunition").
 STOCK_RESTRICTED_WORDS = [w.strip().lower() for w in (os.getenv("STOCK_RESTRICTED_WORDS", "") or "").split(",") if w.strip()]
 

@@ -1,15 +1,18 @@
 """Run by tests/test_radio.py in a separate process with the REAL meshtastic protobufs
 (the other tests replace meshtastic with stand-ins). Prints one JSON line of results."""
+import atexit
 import json
 import os
 import stat
 import sys
+import shutil
 import tempfile
 import time
 
 repo = sys.argv[1]
 sys.path.insert(0, repo)
 tmp = tempfile.mkdtemp(prefix="gb-radio-test-")
+atexit.register(shutil.rmtree, tmp, True)
 import settings  # noqa: E402
 
 # settings paths point at the live install: redirect everything this test touches.

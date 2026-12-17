@@ -2,6 +2,7 @@
 import importlib.util
 import sys
 import tarfile
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -18,6 +19,7 @@ spec2.loader.exec_module(drill)
 class RebuildKitTests(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(prefix="gb-kit-"))
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
         base = self.dir / "opt"
         for rel, text in {"settings.py": "X=1", "dispatcher/core.py": "pass", "Docs/REBUILD.md": "# Rebuild",
                           ".env": "SECRET=1", "data/guardianbridge.db": "db", "AutoBackUp/x.db": "db",

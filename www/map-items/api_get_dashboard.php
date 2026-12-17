@@ -440,6 +440,7 @@ $response = [
     // the health lights under MAP's title, decided by the same function as the first paint
     'weather_alerts_active' => $gb_wx,
     'leds' => gb_health_leds($data_dir, $dispatcher_status, gb_gateway_maintenance($data_dir)),
+    'clock_warning' => gb_clock_warning($dispatcher_status),
 ];
 
 // --- OUTPUT JSON ---

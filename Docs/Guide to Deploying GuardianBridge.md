@@ -6,13 +6,17 @@ For a running gateway, use **Upgrading an existing installation** below. Section
 
 ## Fresh-install script
 
-From a reviewed checkout on a fresh Debian-style host with Python 3.11 or newer, run:
+From a reviewed checkout on a fresh Debian-family computer with Python 3.11 or newer, run:
 
 ```bash
 sudo bash scripts/install_guardianbridge.sh
 ```
 
 The installer installs OS packages and the pinned Python environment, prompts for the MAP administrator password and gateway coordinates, creates the service account and database, configures Apache at `/var/www`, and installs systemd services and cron jobs. It also installs the NOAA RTL-SDR tools, USB permissions and receiver service by default; the service waits if no dongle is attached. It refuses to replace an existing GuardianBridge installation. Use `--env-file /path/to/configured.env` for unattended setup; the file must include `ADMIN_USERNAME`, a PHP `ADMIN_PASSWORD_HASH`, `LATITUDE`, and `LONGITUDE`. Use `--no-start` to connect the radios before starting services. Email cron runs only when credentials are configured. External USB backup jobs require a mounted drive and separate setup in section 7. Finish with the validation in section 8.
+
+The installer first checks the computer and prints what it found: the model (for example a Raspberry Pi 4, another single-board computer, a desktop or server PC, a virtual machine or a container), the operating system, processor type, memory, free disk space, the drive the system runs from, and whether it has a hardware clock and a time-sync service. It stops on an unsupported system (not Debian-family, no systemd, under 700 MB free), installs compiler tools only where Python packages are not available ready-made (not on x86-64 or ARM64), adds systemd-timesyncd if no time-sync service is present, and lists advice for that computer at the start and again at the end, for example "this Raspberry Pi runs from an SD card: move the system to a USB SSD", "no hardware clock: fit one", "32-bit Raspberry Pi OS: the 64-bit version is recommended", or "virtual machine: pass the radio's USB device through". A desktop or server PC with an SSD and a clock usually gets no advice.
+
+For small computers such as a Raspberry Pi, the installer also limits Apache to about one worker per 80 MB of RAM (10 to 40, in `/etc/apache2/conf-available/guardianbridge-limits.conf`) and caps the system log at 100 MB on disk and 32 MB in RAM (`/etc/systemd/journald.conf.d/50-guardianbridge.conf`). The service files cap the dispatcher at 256 MB and the NOAA receiver at 128 MB; both normally use well under a quarter of that, and a service that reaches its cap is restarted.
 
 If the installer stops partway through, rerun it from the **same source checkout** with `sudo bash scripts/install_guardianbridge.sh --resume`. Add `--env-file /path/to/configured.env` if the first run stopped before writing `.env` and you need unattended setup. Resume repeats package installation and refreshes managed application and web files, while keeping an existing `.env`, database, and backups. It will refuse to overwrite a crontab that differs from the installer template. The root-owned progress marker at `/var/lib/guardianbridge-installer/in-progress` is moved to `completed` only after installation succeeds; an existing installation without that marker cannot use `--resume`.
 
@@ -48,6 +52,30 @@ SQL
 If an older installation lacks a table, reconcile its queue format before continuing. If activation fails, keep a copy of the current database and logs. Revert the matched code and web files together. Restoring an older database can lose new records or replay older messages. Follow [runbook section 8](OPERATOR_RUNBOOK.md) for a separate database recovery decision.
 
 ## 1. Prerequisites
+
+GuardianBridge runs on any Debian-family Linux computer (Debian, Ubuntu, Raspberry Pi OS, DietPi, Armbian): a desktop or server PC, a virtual machine, or a single-board computer such as a Raspberry Pi. 64-bit systems (x86-64 or ARM64) install fastest, because every Python package comes ready-made. The installer detects the computer and prints advice for it (see **Fresh-install script**).
+
+### Keep the clock right
+
+Message, SOS and backup times all come from the gateway's clock. Desktop and server PCs keep time on a battery-backed clock, so they are right even without internet. Most single-board computers have no clock battery: after a power cut they start from the time they last saved, which can be hours or days behind, until they reach an internet time server.
+
+- Keep a time-sync service enabled (systemd-timesyncd or chrony). The installer adds systemd-timesyncd if none is found.
+- On a computer without a clock battery, fit one: a Raspberry Pi 5 has a built-in clock that needs only the official RTC battery on its BAT connector; a Pi 4 or other board needs a battery-backed clock module (RTC, for example a DS3231 board).
+- MAP shows **"The system clock may be wrong"** under the health lights when the clock is not synchronized and either the gateway radio's clock (set from the mesh) disagrees by 10 minutes or more, or the clock is earlier than the gateway's last recorded activity. A correct clock that is only offline does not trigger it. The warning clears once the clock is set.
+
+  ![Clock warning under MAP's health lights](Images/v1.6/close-clock-warning.png)
+- A corrected clock no longer makes the dispatcher restart: its watchdog times intervals with a clock that never jumps.
+
+### Raspberry Pi: use an SSD, not an SD card
+
+On a Raspberry Pi, run the system from a USB SSD instead of a microSD card. GuardianBridge writes to its database around the clock (about 40 MB a day, plus a backup every 6 hours). SD cards wear out under constant writes and are easily corrupted by a power cut, which is the most common way a Pi gateway fails. An SSD lasts far longer and survives power loss much better.
+
+- A Pi 5 boots from USB as delivered; a Pi 4 does once its bootloader is up to date (`sudo rpi-eeprom-update -a`). If needed, set USB boot first (`sudo raspi-config`, Advanced Options, Boot Order), and write the operating system to the SSD with Raspberry Pi Imager.
+- Use the official power supply (Pi 4: 5.1 V 3 A, Pi 5: 5 V 5 A), and a USB 3 SSD adapter or enclosure known to work with the Pi. A weak supply is the usual cause of an SSD dropping out.
+- Keep the backup drive (section 7) separate from the system SSD, so one failed drive cannot take both the data and its backups.
+- GuardianBridge itself needs little: under 100 MB of RAM for its services and 150 MB of disk, plus any offline map tiles. A Pi 4 with 2 GB or more leaves comfortable headroom; 1 GB works.
+- Use the 64-bit Raspberry Pi OS (the Imager's default for a Pi 3, 4 or 5): everything installs ready-made. On the 32-bit system some Python packages are compiled during the install, which takes much longer.
+- Fit a clock battery or module (see **Keep the clock right** above).
 
 Install Git, Python with virtual environments, SQLite CLI, PHP with SQLite, a configured web server and USB access for the Meshtastic device. The supplied service files use `meshweather`. On a clean host with Apache, a typical starting point is:
 

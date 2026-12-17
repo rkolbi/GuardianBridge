@@ -762,6 +762,10 @@ def on_meshtastic_message(packet: Dict[str, Any], interface: Any) -> None:
     # its confirmations of our own messages: see _note_heard_fast).
     if _note_heard_fast(sender, allow_retry=(portnum != "ROUTING_APP")):
         core.inbound_queue.put(("retry", sender))
+    if sender != core.gateway_node_id and packet.get("rxTime"):
+        from . import clock  # the radio's receive time, by its clock (set from the mesh)
+
+        clock.note_mesh_time(packet.get("rxTime"), received_at)
 
     if portnum == "POSITION_APP":
         with core.active_sos_nodes_lock:

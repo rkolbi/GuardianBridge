@@ -124,6 +124,10 @@ class EmailProcessorTests(unittest.TestCase):
         self.addCleanup(setattr, self.email_processor.gb_db, "load_subscribers_dict", _original_load_subscribers)
         self.temp_dir = tempfile.TemporaryDirectory()
         settings = self.email_processor.settings
+        # Put every setting back afterwards: a later test must not write into this deleted folder.
+        for name, value in [(k, v) for k, v in vars(settings).items() if k.isupper()]:
+            self.addCleanup(setattr, settings, name, value)
+        self.addCleanup(setattr, self.email_processor.gb_db, "_initialized", False)
 
         settings.DATA_DIR = self.temp_dir.name
         settings.OUTGOING_EMAIL_FILE = os.path.join(self.temp_dir.name, "outgoing_emails.json")

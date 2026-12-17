@@ -1,7 +1,6 @@
 """Weather station lookups, the data-clearing script, the release package and unused imports."""
 import ast
 import importlib
-import json
 import os
 import shutil
 import subprocess
@@ -213,3 +212,51 @@ class DocLinkTests(unittest.TestCase):
                 if rel and not (path.parent / rel).exists():
                     broken.append(f"{path.relative_to(ROOT)} -> {target}")
         self.assertEqual(broken, [])
+
+
+class TempCleanupTests(unittest.TestCase):
+    """/tmp is RAM-backed on many hosts: tests must remove the folders they make."""
+
+    def test_every_mkdtemp_in_the_tests_is_removed_again(self):
+        offenders = []
+        for path in sorted(Path(__file__).resolve().parent.glob("*.py")):
+            text = path.read_text(encoding="utf-8")
+            if path.name == Path(__file__).name:
+                text = text.split("class TempCleanupTests")[0]
+            if "mkdtemp(" in text and text.count("mkdtemp(") > text.count("rmtree"):
+                offenders.append(path.name)
+        self.assertEqual(offenders, [], "tempfile.mkdtemp() without a matching shutil.rmtree cleanup")
+
+
+class SmallComputerLimitTests(unittest.TestCase):
+    """GuardianBridge must stay within a Raspberry Pi's memory and SD card."""
+    ROOT = Path(__file__).resolve().parent.parent
+
+    def _read(self, rel):
+        return (self.ROOT / rel).read_text(encoding="utf-8")
+
+    def _value(self, text, key):
+        for line in text.splitlines():
+            if line.strip().startswith(key + "="):
+                return line.split("=", 1)[1].strip()
+        return None
+
+    def test_services_have_memory_ceilings_and_are_protected_from_the_oom_killer(self):
+        for rel in ("scripts/systemd/guardianbridge-reliability.conf", "scripts/systemd/guardianbridge-noaa.service"):
+            text = self._read(rel)
+            high, top = self._value(text, "MemoryHigh"), self._value(text, "MemoryMax")
+            self.assertTrue(high and top, rel)
+            self.assertLess(int(high.rstrip("M")), int(top.rstrip("M")), rel)
+            self.assertGreaterEqual(int(high.rstrip("M")), 96, rel)  # far above normal use: no throttling
+            self.assertLess(int(self._value(text, "OOMScoreAdjust")), 0, rel)
+            self.assertEqual(self._value(text, "Restart"), "always", rel)  # a service stopped at the ceiling comes back
+
+    def test_installer_caps_apache_workers_by_ram_and_the_system_log(self):
+        text = self._read("scripts/install_guardianbridge.sh")
+        self.assertIn("MaxRequestWorkers       ${workers}", text)
+        self.assertIn("(( workers > 40 )) && workers=40", text)
+        self.assertIn("MaxConnectionsPerChild  1000", text)
+        self.assertIn("a2enconf guardianbridge-limits", text)
+        self.assertLess(text.index("a2enconf guardianbridge-limits"), text.index("apache2ctl configtest"))
+        self.assertIn("SystemMaxUse=100M", text)
+        self.assertIn("RuntimeMaxUse=32M", text)

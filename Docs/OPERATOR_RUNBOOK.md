@@ -116,6 +116,9 @@ all SOS responders and admins. If no assigned responder has been heard in six ho
 * Weather updates still go out on schedule with the last reading, labelled with its time:
   "Last reading: 45°F, 53%RH (as of 9:00 AM)".
 * Nothing needs to be done. Users and admins are told when the internet is back.
+* If MAP shows **"The system clock may be wrong"** (after a power cut, on a computer without a
+  clock battery), message and SOS times are off until the internet returns; it then clears by
+  itself. Write the real time in the shift log next to anything important.
 
 ![Lights with internet down](Images/v1.6/close-lights-internetdown.png)
 *What MAP shows: Internet DOWN and Email Failing (red); radio, mesh and NOAA receiver stay green.*
@@ -403,7 +406,7 @@ is not running" warning.
 
 | What | Where | When |
 |---|---|---|
-| Database | `/opt/GuardianBridge/AutoBackUp/` (last 56 kept) | every 6 hours |
+| Database | `/opt/GuardianBridge/AutoBackUp/` (newest 8, then one per day for 14 days) | every 6 hours |
 | Radio settings | `/opt/GuardianBridge/AutoBackUp/radio_config_backup.json` | verified every 6 hours by the dispatcher |
 | Database, radio settings, `.env` | `/mnt/USB/GuardianBridge-backups/` (30 days) | nightly 03:30 |
 | Rebuild kit | External backup directory, `rebuild_kit_YYYYMMDD.tar.gz` | Nightly with USB copy |

@@ -6,6 +6,7 @@ import json
 import os
 import struct
 import sys
+import shutil
 import tempfile
 import unittest
 import zipfile
@@ -42,6 +43,7 @@ def manifest_parts(parts=PARTS):
 class FirmwareTestBase(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="gb-fw-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         data = self.tmp / "data"
         data.mkdir()
         fw = data / "firmware"
@@ -54,6 +56,11 @@ class FirmwareTestBase(unittest.TestCase):
             p = mock.patch.object(firmware, k, v)
             p.start()
             self.addCleanup(p.stop)
+        # The updater script creates settings.DATA_DIR: keep it in this test's folder, whatever an
+        # earlier test left there (it used to recreate another test's deleted temp folder).
+        p = mock.patch.object(firmware.settings, "DATA_DIR", str(data))
+        p.start()
+        self.addCleanup(p.stop)
         self.flash = self.tmp / "flash.bin"
         with open(self.flash, "wb") as f:
             f.truncate(FLASH_SIZE)

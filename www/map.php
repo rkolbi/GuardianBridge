@@ -1424,6 +1424,10 @@ linear-gradient(to right, #89B3F8, #A58AFB, #F485A5); }
         .gb-radio-btn[data-state="playing"] { background: #1E3A2B; border-color: #81C995; color: #CEEAD6; }
         .gb-radio-btn[data-state="connecting"], .gb-radio-btn[data-state="waiting"] { background: #3A2F14; border-color: #FDD663; color: #FDE293; }
         .gb-radio-btn[data-state="resume"] { border-color: #8AB4F8; color: #D2E3FC; }
+        /* "Clock may be wrong" under the lights (gb_clock_warning in health_leds.php); hidden when fine. */
+        .gb-clock-warn { margin: -10px 0 22px; padding: 10px 14px 10px 40px; position: relative; border: 1px solid rgba(251,191,36,.45); border-radius: 12px; background: rgba(251,191,36,.08); color: #fde68a; font-size: 14px; line-height: 1.45; }
+        .gb-clock-warn::before { content: '\23F1'; position: absolute; left: 14px; top: 9px; font-size: 16px; }
+        .gb-clock-warn[hidden] { display: none; }
         /* Active weather alerts under the lights (map-items/weather_alerts.php); hidden when none. */
         .gb-wx-alerts { margin: -10px 0 22px; background: #1E1F20; border: 1px solid #3C4043; border-radius: 12px; padding: 10px 14px; }
         .gb-wx-alerts[hidden] { display: none; }
@@ -1607,6 +1611,8 @@ dashed #525355; color: #8E918F; font-size: 0.9rem; font-style: italic; padding: 
         </header>
         <?php $gb_leds = gb_health_leds($data_dir, $dispatcher_status, gb_gateway_maintenance($data_dir)); ?>
         <nav class="gb-leds" id="gb-health-leds" aria-label="System health"><?= gb_health_leds_html($gb_leds) ?></nav>
+        <?php $gb_clock = gb_clock_warning($dispatcher_status); ?>
+        <div class="gb-clock-warn" id="gb-clock-warning" role="alert"<?= $gb_clock !== '' ? '' : ' hidden' ?>><?= htmlspecialchars($gb_clock, ENT_QUOTES, 'UTF-8') ?></div>
         <?php $gb_wx = gb_active_weather_alerts($data_dir); ?>
         <section class="gb-wx-alerts" id="gb-active-alerts" aria-label="Active weather alerts" aria-live="polite"<?= $gb_wx['alerts'] ? '' : ' hidden' ?>><?= gb_active_weather_alerts_html($gb_wx) ?></section>
 

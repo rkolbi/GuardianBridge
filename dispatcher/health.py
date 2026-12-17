@@ -449,7 +449,10 @@ def _probe_targets():
 
 
 def radio_silence_seconds(now_ts=None):
-    now_ts = now_ts if now_ts is not None else time.time()
+    """Seconds since the radio last heard another node. Live (now_ts None) on the monotonic clock,
+    so a corrected wall clock cannot fake hours of silence; with now_ts, on the wall clock (tests)."""
+    if now_ts is None:
+        return time.monotonic() - max(core.last_radio_rx_mono or 0, core.process_start_mono)
     return now_ts - max(core.last_radio_rx_ts or 0, core.process_start_ts)
 
 
@@ -458,8 +461,8 @@ def _check_radio_rx(now_ts=None):
     hours = int(getattr(settings, "RADIO_SILENT_PROBE_HOURS", 2) or 0)
     if hours <= 0 or core.iface is None:
         return
-    now_ts = now_ts if now_ts is not None else time.time()
     silent = radio_silence_seconds(now_ts)
+    now_ts = now_ts if now_ts is not None else time.monotonic()  # probe times in the same time base
     if silent < hours * 3600:
         if _rx_state["alerted"]:
             notify_admins("radio_rx_ok", "Gateway radio is hearing the mesh again.", force=True)

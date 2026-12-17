@@ -954,6 +954,34 @@ def admin_action(op, item_id, actor):
 
 # --- periodic: expiry ----------------------------------------------------------------
 
+# Listings in these states are finished; a give-away is finished once it is handed over.
+_FINISHED = ("(status IN ('fulfilled', 'returned', 'expired', 'removed', 'lost') "
+             "OR (status = 'claimed' AND COALESCE(offer_type, '') != 'borrow'))")
+_last_history_prune = 0
+
+
+def prune_history(conn, now_ts):
+    """Delete listings that finished more than STOCK_HISTORY_DAYS ago, with their reservations,
+    events and match records, so the database (and every backup of it) does not grow forever.
+    Runs at most once an hour; active listings are never touched."""
+    global _last_history_prune
+    days = int(getattr(settings, "STOCK_HISTORY_DAYS", 90) or 0)
+    if days <= 0 or now_ts - _last_history_prune < 3600:
+        return 0
+    _last_history_prune = now_ts
+    ids = [r[0] for r in conn.execute(
+        f"SELECT id FROM stock_items WHERE {_FINISHED} AND updated_at < ?", (now_ts - days * 86400,)).fetchall()]
+    for start in range(0, len(ids), 500):
+        chunk = ids[start:start + 500]
+        marks = ",".join("?" * len(chunk))
+        conn.execute(f"DELETE FROM stock_events WHERE stock_item_id IN ({marks})", chunk)
+        conn.execute(f"DELETE FROM stock_reservations WHERE stock_item_id IN ({marks})", chunk)
+        conn.execute(f"DELETE FROM stock_matches WHERE need_id IN ({marks}) OR offer_id IN ({marks})", chunk + chunk)
+        conn.execute(f"DELETE FROM stock_items WHERE id IN ({marks})", chunk)
+    if ids:
+        logging.info(f"Stock: removed {len(ids)} finished listing(s) older than {days} days.")
+    return len(ids)
+
 def run_stock_tasks(now=None):
     """Expire reservations and listings, and forget idle stock-mode sessions (every minute).
     Also picks up the MAP on/off switch."""
@@ -978,6 +1006,7 @@ def run_stock_tasks(now=None):
                          (now_ts, item["id"], item["status"]))
             _event(conn, item["id"], "system", "expired", "", now_ts)
         conn.execute("DELETE FROM stock_sessions WHERE mode_until < ?", (now_ts - 3600,))
+        prune_history(conn, now_ts)
         reminders = [dict(r) for r in conn.execute(
             "SELECT r.*, i.description FROM stock_reservations r JOIN stock_items i ON i.id = r.stock_item_id "
             "WHERE r.status = 'active' AND r.reminded_at IS NULL AND r.expires_at - ? <= ? AND r.expires_at > ? "

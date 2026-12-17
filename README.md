@@ -78,7 +78,9 @@ This section summarizes the installation and links to the complete deployment pr
 
 ### Prerequisites
 
-  * A Linux server with Git and Python compatible with the pinned environment. This installation uses Python 3.11.
+  * A Debian-family Linux computer (Debian, Ubuntu, Raspberry Pi OS, DietPi, Armbian) with Python 3.11 or newer: a desktop or server PC, a virtual machine, or a single-board computer such as a Raspberry Pi. The installer detects which and adapts.
+  * A clock that survives power cuts: desktop and server PCs have one; on a single-board computer fit a clock battery or module (see [Keep the clock right](Docs/Guide%20to%20Deploying%20GuardianBridge.md#keep-the-clock-right)).
+  * On a Raspberry Pi: a USB SSD as the system drive instead of a microSD card, which wears out and corrupts more easily under the gateway's constant writes (see the [deployment guide](Docs/Guide%20to%20Deploying%20GuardianBridge.md#raspberry-pi-use-an-ssd-not-an-sd-card)).
   * A Meshtastic device (e.g., Heltec ESP32) connected via USB.
   * A web server with PHP support (Apache2 or Nginx + PHP-FPM).
   * PHP SQLite support (`php-sqlite3` on Debian/Ubuntu) for the admin panel database access.
@@ -208,6 +210,7 @@ All files are located within the `/opt/GuardianBridge/` directory.
   * **SQLite reports a read-only database.** Check the service account, web group, scheduled jobs and write access to the database directory and sidecar files. Follow the permissions section of the deployment guide. Keep the database, WAL and SHM together. Deleting a WAL can discard committed changes.
 
   * **A user is blocked/unblocked, but it doesn't take effect immediately**: The dispatcher reloads subscribers automatically (about every 30 seconds). Allow a reload cycle before considering maintenance.
+  * **"The system clock may be wrong" under MAP's lights**: the gateway's clock is not synchronized with an internet time server and disagrees with the mesh radio or with its own last activity (typical after a power cut on a computer without a clock battery). It clears by itself once the internet returns. Until then, times shown may be off. See [Keep the clock right](Docs/Guide%20to%20Deploying%20GuardianBridge.md#keep-the-clock-right).
   * **Settings changed in panel but not taking effect**: You must restart the main dispatcher service after saving changes to the `.env` file: `sudo systemctl restart guardianbridge.service`. NOAA Weather Radio receiver settings (station Auto/Manual, frequency) are the exception: they apply within about 10 seconds without a restart.
   * **SOS alert not clearing or not being received by responders**: Verify the node's `sos` status in the `node_status` table and the SOS entries in the `sos_log` table inside `guardianbridge.db`. Ensure responders have the correct tags assigned in the `subscribers` table. Check dispatcher logs for errors during SOS processing or message sending. If an admin clear command was used, verify it was queued and processed in SQLite `command_jobs`.
 

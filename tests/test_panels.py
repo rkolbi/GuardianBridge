@@ -95,7 +95,7 @@ class PanelRenderTests(unittest.TestCase):
                  "map-items/api_radio_tab.php", "map-items/map_script.php", "map-items/gateway_maintenance.php",
                  "map-items/nwr_stations.php", "map-items/health_leds.php", "map-items/upload_limits.php",
                  "map-items/weather_alerts.php", "map-items/api_noaa_audio.php", "map-items/api_weather_alert.php",
-                 "map-items/gb_live.php"]
+                 "map-items/gb_live.php", "map-items/api_get_chat.php"]
         names += ["map-items/mop_script.php", "map-items/mop_style.php", "map-items/map_app.js", "map-items/mop_app.js"]
         names += sorted(f"map-items/{d}/{f.name}" for d in ("map_tabs", "map_actions", "mop_panels", "mop_actions")
                         for f in (REPO / "www" / "map-items" / d).glob("*.php"))
@@ -263,6 +263,18 @@ class PanelRenderTests(unittest.TestCase):
 
     def _json(self, script):
         return json.loads(self.render(script))
+
+    def test_first_chat_request_gets_subscribers_even_when_they_never_changed(self):
+        # Live state on 2026-12-17: the subscriber counter was still 0, and a fresh browser also sends 0,
+        # so the chat never received the subscriber list and showed only "Channel" (no @tag buttons).
+        self._php_eval("gb_db()->exec(\"UPDATE gb_meta SET value = 0 WHERE key IN ('subscribers_rev', 'node_status_rev', 'dispatcher_jobs_rev')\");")
+        first = json.loads(self.render("map-items/api_get_chat.php", "after=0&with_subscribers=1&subscribers_mtime=0"))
+        self.assertTrue(first["subscribers_included"])
+        tags = {t for user in first["subscribers"].values() if isinstance(user, dict) for t in (user.get("tags") or [])}
+        self.assertTrue(tags, "the chat builds its @tag buttons from subscriber tags")
+        self.assertNotEqual(first["subscribers_mtime"], 0)
+        again = json.loads(self.render("map-items/api_get_chat.php", f"after=0&with_subscribers=1&subscribers_mtime={first['subscribers_mtime']}"))
+        self.assertFalse(again["subscribers_included"])  # unchanged: not sent again
 
     def test_nodes_feed_has_drill_and_responders(self):
         nodes = self._json("map-items/api_get_nodes.php")["nodes"]
@@ -1312,6 +1324,24 @@ class PanelRenderTests(unittest.TestCase):
         html = card(self.render("map.php"))
         self.assertRegex(html, r'status-ok[^>]*>&#9679;</span> Radio firmware: <span class="font-mono ml-1">2.5.20.4c97351')
         self.assertNotIn("update available", html)
+
+    def test_clock_warning_shows_only_when_the_dispatcher_suspects_the_clock(self):
+        status_file = self.base / "data" / "dispatcher_status.json"
+        original_status = status_file.read_text()
+        self.addCleanup(lambda: status_file.write_text(original_status))
+        cache = self.base / "data" / "api_dashboard_cache.json"  # 2-second cache: start fresh each time
+        dash = lambda: (cache.unlink() if cache.exists() else None, json.loads(
+            (lambda o: o[o.index("{"):])(self.render("map-items/api_get_dashboard.php"))))[1]
+        html = self.render("map.php")
+        self.assertRegex(html, r'id="gb-clock-warning" role="alert" hidden>')
+        self.assertEqual(dash()["clock_warning"], "")
+
+        status = json.loads(original_status)
+        status["clock"] = {"suspect": True, "message": "The system clock may be wrong: it is 3.0 h behind <the radio>."}
+        status_file.write_text(json.dumps(status))
+        html = self.render("map.php")
+        self.assertIn('id="gb-clock-warning" role="alert">The system clock may be wrong: it is 3.0 h behind &lt;the radio&gt;.</div>', html)
+        self.assertIn("3.0 h behind <the radio>", dash()["clock_warning"])
 
     def test_restart_dispatcher_from_settings(self):
         import sqlite3

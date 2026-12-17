@@ -2,6 +2,7 @@
 import signal
 import subprocess
 import sys
+import shutil
 import tempfile
 import textwrap
 import time
@@ -29,6 +30,7 @@ HOLDER = textwrap.dedent("""
 class LockTests(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(prefix="gb-locks-"))
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
         self.procs = []
         self.addCleanup(lambda: [p.kill() for p in self.procs if p.poll() is None])
 

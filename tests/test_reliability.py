@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+from collections import namedtuple
 import sys
 import threading
 import unittest
@@ -171,6 +172,75 @@ class ReliabilityTests(unittest.TestCase):
         remaining = sorted(n for n in os.listdir(backup_dir) if n.startswith("guardianbridge_db_"))
         self.assertEqual(remaining, [f"guardianbridge_db_2026010{i}_000000.db" for i in (7, 8, 9)])
         self.assertTrue(os.path.exists(other))
+
+
+    def test_auto_backups_stay_under_the_size_limit_and_keep_the_newest(self):
+        core = self.dispatcher.core
+        backup_dir = self.dispatcher.settings.AUTO_BACKUP_DIR
+        for i in range(6):
+            path = os.path.join(backup_dir, f"guardianbridge_db_2026020{i}_000000.db")
+            with open(path, "wb") as f:
+                f.write(b"x" * 1000)
+            os.utime(path, (2_000_000 + i, 2_000_000 + i))
+        removed = core.prune_auto_db_backups(backup_dir, 56, max_bytes=2500)
+        self.assertEqual(removed, 4)
+        remaining = sorted(n for n in os.listdir(backup_dir) if n.startswith("guardianbridge_db_2026020"))
+        self.assertEqual(remaining, ["guardianbridge_db_20260204_000000.db", "guardianbridge_db_20260205_000000.db"])
+        core.prune_auto_db_backups(backup_dir, 56, max_bytes=10)  # even over the limit, the newest stays
+        self.assertEqual(sorted(n for n in os.listdir(backup_dir) if n.startswith("guardianbridge_db_2026020")),
+                         ["guardianbridge_db_20260205_000000.db"])
+
+    def test_auto_backups_are_kept_in_tiers_recent_then_one_per_day(self):
+        import time as _time
+        core = self.dispatcher.core
+        backup_dir = self.dispatcher.settings.AUTO_BACKUP_DIR
+        for name in os.listdir(backup_dir):
+            if name.startswith("guardianbridge_db_"):
+                os.remove(os.path.join(backup_dir, name))
+        # 20 days of backups, one every 6 hours (80 files), the newest at 18:00 local time today.
+        now = _time.mktime(_time.localtime()[:3] + (18, 0, 30, 0, 0, -1))
+        made = []
+        for k in range(80):
+            ts = now - 30 - k * 6 * 3600
+            path = os.path.join(backup_dir, f"guardianbridge_db_t{k:03d}.db")
+            open(path, "w").close()
+            os.utime(path, (ts, ts))
+            made.append((k, ts, path))
+        core.prune_auto_db_backups(backup_dir, 56, recent=8, daily_days=14, now=now)
+        kept = {k for k, ts, path in made if os.path.exists(path)}
+        self.assertTrue(set(range(8)) <= kept)  # the newest 8 (2 days)
+        day = lambda ts: _time.strftime("%Y-%m-%d", _time.localtime(ts))
+        older = [(k, ts) for k, ts, path in made if k >= 8]
+        for k, ts in older:
+            newest_of_day = min(j for j, t in older if day(t) == day(ts)) == k
+            in_window = ts >= now - 14 * 86400
+            self.assertEqual(k in kept, newest_of_day and in_window, (k, day(ts)))
+        self.assertLessEqual(len(kept), 8 + 14)  # about 20 instead of 56
+        self.assertGreaterEqual(len(kept), 18)
+        # The count limit still applies on top, and the newest is always kept.
+        core.prune_auto_db_backups(backup_dir, 5, recent=8, daily_days=14, now=now)
+        self.assertEqual({k for k, ts, path in made if os.path.exists(path)}, set(range(5)))
+
+    def test_auto_backup_is_skipped_when_the_disk_is_nearly_full(self):
+        core = self.dispatcher.core
+        made = []
+        self._patch_attr(core.gb_db, "create_db_backup", lambda d: made.append(d) or os.path.join(d, "x.db"))
+        self._patch_attr(core.shutil, "disk_usage", lambda p: shutil_usage(total=10**9, used=10**9 - 50 * 1024**2, free=50 * 1024**2))
+        with self.assertLogs(level="WARNING") as logs:
+            core.run_auto_db_backup()
+        self.assertEqual(made, [])
+        self.assertIn("skipped", "\n".join(logs.output))
+        self._patch_attr(core.shutil, "disk_usage", lambda p: shutil_usage(total=10**10, used=0, free=10**10))
+        core.run_auto_db_backup()
+        self.assertEqual(len(made), 1)
+
+    def _patch_attr(self, obj, name, value):
+        old = getattr(obj, name)
+        setattr(obj, name, value)
+        self.addCleanup(setattr, obj, name, old)
+
+
+shutil_usage = namedtuple("usage", "total used free")
 
 
 class WeatherFetcherAlertTests(unittest.TestCase):

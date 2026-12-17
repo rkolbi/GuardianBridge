@@ -94,6 +94,11 @@
                     const data = await response.json();
                     gbConn.dash = data;
                     if (Array.isArray(data.leds)) gbRenderLeds(data.leds);
+                    const clockBox = document.getElementById('gb-clock-warning');
+                    if (clockBox && 'clock_warning' in data) {
+                        if (clockBox.textContent !== (data.clock_warning || '')) clockBox.textContent = data.clock_warning || '';
+                        clockBox.hidden = !data.clock_warning;
+                    }
                     const details = data.readiness && data.readiness.details;
                     const detailBox = document.getElementById('gb-readiness-details');
                     if (detailBox && details) {

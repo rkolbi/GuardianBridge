@@ -62,10 +62,11 @@ class FeedRevisionTests(unittest.TestCase):
             '''
             result = subprocess.run([PHP, "-r", script, str(lib)], capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
+            # Reported revisions are the stored counter + 1, so never 0 (0 means "nothing received yet").
             self.assertEqual(json.loads(result.stdout), [
-                [0, 0, 0], [2, 0, 0], [3, 0, 0], [4, 0, 0],
-                [4, 1, 0], [4, 2, 0], [4, 3, 0],
-                [4, 3, 1], [4, 3, 2], [4, 3, 3],
+                [1, 1, 1], [3, 1, 1], [4, 1, 1], [5, 1, 1],
+                [5, 2, 1], [5, 3, 1], [5, 4, 1],
+                [5, 4, 2], [5, 4, 3], [5, 4, 4],
             ])
 
             # An existing database can already have the old subscriber trigger.
@@ -79,7 +80,7 @@ class FeedRevisionTests(unittest.TestCase):
             result = subprocess.run([PHP, "-r", "require $argv[1]; echo json_encode([gb_get_node_status_mtime(), gb_get_dispatcher_jobs_mtime()]);", str(lib)],
                                     capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(json.loads(result.stdout), [0, 0])
+            self.assertEqual(json.loads(result.stdout), [1, 1])
             with sqlite3.connect(db_path) as db:
                 count = db.execute("SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND (name LIKE 'node_status_rev_%' OR name LIKE 'dispatcher_jobs_rev_%')").fetchone()[0]
             self.assertEqual(count, 6)

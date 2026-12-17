@@ -346,7 +346,9 @@ function gb_get_node_status_mtime() {
 function gb_feed_revision($key) {
     $stmt = gb_db()->prepare('SELECT value FROM gb_meta WHERE key = ?');
     $stmt->execute([(string)$key]);
-    return intval($stmt->fetchColumn() ?: 0);
+    // Reported as stored value + 1, so it is never 0: a browser that has received nothing yet sends 0,
+    // and must get the data even when the table has not changed since the counter was created.
+    return intval($stmt->fetchColumn() ?: 0) + 1;
 }
 
 function gb_load_node_statuses() {

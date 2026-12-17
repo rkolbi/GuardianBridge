@@ -8,6 +8,7 @@ Designed for cron or systemd-timer usage.
 
 import argparse
 import sqlite3
+from contextlib import closing
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -28,8 +29,9 @@ def _ensure_dir(path: Path) -> None:
 def _backup_sqlite(db_path: Path, dest_path: Path) -> None:
     if not db_path.exists():
         raise FileNotFoundError(f"Database not found: {db_path}")
-    with sqlite3.connect(str(db_path)) as src:
-        with sqlite3.connect(str(dest_path)) as dst:
+    # closing(): "with sqlite3.connect()" only commits; it does not close the connection.
+    with closing(sqlite3.connect(str(db_path), timeout=30)) as src:
+        with closing(sqlite3.connect(str(dest_path), timeout=30)) as dst:
             src.backup(dst)
 
 

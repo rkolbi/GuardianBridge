@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 import sqlite3
+import shutil
 import tempfile
 import time
 import unittest
@@ -27,6 +28,7 @@ def make_db(path, tables=("subscribers", "chat", "welfare_checks"), subscribers=
 class RestoreDrillTests(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(prefix="gb-drill-"))
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
         self.live = self.dir / "live.db"
         make_db(self.live)
         self.auto = self.dir / "AutoBackUp"

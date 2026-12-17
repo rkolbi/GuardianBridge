@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import threading
 import time
 from collections import deque
@@ -149,6 +150,9 @@ delivery_events = Queue()
 delivery_stats_lock = threading.Lock()
 delivery_stats = {"delivered": 0, "implicit": 0, "failed": 0}
 process_start_ts = int(time.time())
+# Liveness timing uses time.monotonic(): it never jumps when the wall clock is corrected (a
+# computer without a clock battery that boots offline and later reaches a time server).
+process_start_mono = time.monotonic()
 runtime_error_lock = threading.Lock()
 runtime_last_error = None
 
@@ -304,17 +308,19 @@ def enqueue_command(sender, text, enqueued_at=None):
 WORKER_STALE_SECONDS = 600
 _heartbeats = {}
 _heartbeat_limits = {}
-last_radio_rx_ts = None
+last_radio_rx_ts = None    # wall clock, for display and the radio-change undo window
+last_radio_rx_mono = None  # monotonic, for the "radio hears nothing" check
 
 
 def beat(name, stale_after=None):
-    _heartbeats[name] = time.time()
+    _heartbeats[name] = time.monotonic()
     if stale_after is not None:
         _heartbeat_limits[name] = stale_after
 
 
 def stale_workers(now=None):
-    now = now or time.time()
+    """Workers whose heartbeat is too old. now: a time.monotonic() value (default: now)."""
+    now = now or time.monotonic()
     return sorted(
         name
         for name, ts in list(_heartbeats.items())
@@ -357,8 +363,9 @@ def wait_for_firmware_update(max_wait_seconds=50 * 60, poll_seconds=5):
 
 def note_radio_rx(ts=None):
     """Our radio received something (any packet from another node, or an ACK)."""
-    global last_radio_rx_ts
+    global last_radio_rx_ts, last_radio_rx_mono
     last_radio_rx_ts = ts or time.time()
+    last_radio_rx_mono = time.monotonic()
 
 
 def dequeue_send_job(idle_timeout_seconds=0.25):
@@ -679,8 +686,19 @@ def update_dispatcher_status(now=None):
                 }
             )
 
+    try:
+        from . import clock
+
+        clock_status = clock.status()
+    except Exception as e:
+        logging.error(f"Could not check the system clock: {e}")
+        clock_status = {"suspect": False, "message": ""}
+    if clock_status.get("suspect"):
+        alerts.append({"level": "warn", "code": "clock_suspect", "message": clock_status["message"]})
+
     status_data = {
         "radio_connected": (iface is not None and check_radio_health(iface) is None),
+        "clock": clock_status,
         "last_update": datetime.now(local_tz).isoformat(),
         "runtime": {
             "process_start_ts": process_start_ts,
@@ -783,14 +801,43 @@ def run_auto_db_backup(now=None):
     base_dir = getattr(settings, "BASE_DIR", "/opt/GuardianBridge")
     output_dir = getattr(settings, "AUTO_BACKUP_DIR", os.path.join(base_dir, "AutoBackUp"))
     os.makedirs(output_dir, exist_ok=True)
+    if not _room_for_backup(output_dir):
+        return
     backup_path = gb_db.create_db_backup(output_dir)
     logging.info(f"Automatic DB backup completed. DB backup: {backup_path}")
-    prune_auto_db_backups(output_dir, int(getattr(settings, "AUTO_BACKUP_KEEP", 56)))
+    prune_auto_db_backups(output_dir, int(getattr(settings, "AUTO_BACKUP_KEEP", 56)),
+                          max_bytes=int(getattr(settings, "AUTO_BACKUP_MAX_MB", 500)) * 1024 * 1024,
+                          recent=int(getattr(settings, "AUTO_BACKUP_RECENT", 8)),
+                          daily_days=int(getattr(settings, "AUTO_BACKUP_DAILY_DAYS", 14)))
 
 
-def prune_auto_db_backups(output_dir, keep, prefix="guardianbridge_db_"):
-    """Delete the oldest automatic backups, keeping the newest `keep` files (0 = keep all)."""
-    if keep <= 0:
+# A backup must leave this much free space, so the live database can always still be written.
+BACKUP_MIN_FREE_BYTES = 200 * 1024 * 1024
+
+
+def _room_for_backup(output_dir):
+    """False (and a warning) when a new backup would leave the disk nearly full."""
+    try:
+        need = os.path.getsize(settings.DB_PATH) + BACKUP_MIN_FREE_BYTES
+        free = shutil.disk_usage(output_dir).free
+    except OSError as e:
+        logging.warning(f"Automatic DB backup: could not check free space ({e}); backing up anyway.")
+        return True
+    if free < need:
+        logging.warning(f"Automatic DB backup skipped: only {free // (1024 * 1024)} MB free on the disk "
+                        f"(a backup needs {need // (1024 * 1024)} MB to leave room for the live database).")
+        return False
+    return True
+
+
+def prune_auto_db_backups(output_dir, keep, prefix="guardianbridge_db_", max_bytes=0,
+                          recent=None, daily_days=None, now=None):
+    """Delete old automatic backups. With `recent`/`daily_days` (the dispatcher's tiers): keep the
+    newest `recent` files plus the newest file of each local day for `daily_days` days. Then at most
+    `keep` files (0 = no count limit) and, when max_bytes > 0, no more than that many bytes in total.
+    The newest backup is always kept."""
+    tiered = recent is not None or daily_days is not None
+    if not tiered and keep <= 0 and max_bytes <= 0:
         return 0
     try:
         backups = sorted(
@@ -805,8 +852,34 @@ def prune_auto_db_backups(output_dir, keep, prefix="guardianbridge_db_"):
     except OSError as e:
         logging.warning(f"Could not list backups in {output_dir}: {e}")
         return 0
+    if tiered:
+        now_ts = time.time() if now is None else float(now)
+        cutoff = now_ts - max(0, int(daily_days or 0)) * 86400
+        wanted, days_seen = [], set()
+        for index, path in enumerate(backups):  # newest first
+            try:
+                mtime = os.path.getmtime(path)
+            except OSError:
+                continue
+            day = time.strftime("%Y-%m-%d", time.localtime(mtime))
+            newest_of_day = day not in days_seen
+            days_seen.add(day)
+            if index < max(1, int(recent or 0)) or (newest_of_day and mtime >= cutoff):
+                wanted.append(path)
+    else:
+        wanted = backups
+    kept, total = [], 0
+    for index, path in enumerate(wanted):  # newest first; stop at the first one over a limit
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            size = 0
+        if index > 0 and ((keep > 0 and index >= keep) or (max_bytes > 0 and total + size > max_bytes)):
+            break
+        kept.append(path)
+        total += size
     removed = 0
-    for old_path in backups[keep:]:
+    for old_path in (p for p in backups if p not in kept):
         try:
             os.remove(old_path)
             removed += 1
@@ -816,7 +889,7 @@ def prune_auto_db_backups(output_dir, keep, prefix="guardianbridge_db_"):
         except OSError as e:
             logging.warning(f"Could not remove old backup {old_path}: {e}")
     if removed:
-        logging.info(f"Removed {removed} old automatic DB backup(s); kept {keep}.")
+        logging.info(f"Removed {removed} old automatic DB backup(s); kept {len(kept)} ({total // (1024 * 1024)} MB).")
     return removed
 
 
@@ -1103,6 +1176,12 @@ def main():
     )
 
     try:
+        try:
+            from . import clock
+
+            clock.mark_startup()  # before anything is written: compare the clock with the last activity
+        except Exception as e:
+            logging.error(f"Could not check the system clock at startup: {e}")
         gb_db.ensure_db()
         port = getattr(settings, "MESHTASTIC_PORT", None)
         wait_for_firmware_update()

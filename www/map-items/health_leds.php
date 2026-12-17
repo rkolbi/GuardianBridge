@@ -147,6 +147,17 @@ function gb_health_leds($data_dir, $status, $maintenance = null, $now = null) {
     return $leds;
 }
 
+/**
+ * The "clock may be wrong" warning shown under the lights, or '' when there is none. The
+ * dispatcher decides (dispatcher/clock.py) and rewrites its status every few seconds, so this only
+ * passes its verdict on (no age check: with a wrong clock, ages are wrong too).
+ */
+function gb_clock_warning($status) {
+    $clock = (is_array($status) && is_array($status['clock'] ?? null)) ? $status['clock'] : [];
+    if (empty($clock['suspect'])) { return ''; }
+    return (string)($clock['message'] ?? '') ?: 'The system clock may be wrong.';
+}
+
 /** The lights as HTML (first paint); map_script.php updates them in place from the dashboard API. */
 function gb_health_leds_html($leds) {
     $h = function ($v) { return htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8'); };

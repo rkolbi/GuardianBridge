@@ -33,6 +33,8 @@ and `system/` (systemd units, crontab, logrotate and Apache config, permissions,
 
 ## 2. Base system (Debian / DietPi / Raspberry Pi OS)
 
+Any Debian-family Linux computer works (desktop or server PC, virtual machine, or single-board computer); the installer detects which. On a Raspberry Pi, install the 64-bit system on a USB SSD, not a microSD card (see [the deployment guide](Guide%20to%20Deploying%20GuardianBridge.md#raspberry-pi-use-an-ssd-not-an-sd-card)). A gateway is often rebuilt because its SD card wore out.
+
 ```bash
 sudo apt install apache2 libapache2-mod-php php-sqlite3 python3 python3-venv sqlite3 acl   # PHP runs inside Apache (mod_php), as on the original gateway
 sudo apt install rtl-sdr multimon-ng ffmpeg # only with the NOAA weather radio receiver (ffmpeg: Weather radio button)

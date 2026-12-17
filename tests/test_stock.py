@@ -250,8 +250,10 @@ class StockTests(tr.DispatcherReviewTests):
         self.assertIn(f"#{item} water jugs", self.to("!bob"))
 
     def test_switch_takes_effect_without_restart(self):
+        import shutil
         import tempfile
         env = Path(tempfile.mkdtemp(prefix="gb-stock-env-")) / ".env"
+        self.addCleanup(shutil.rmtree, env.parent, ignore_errors=True)
         self._patch(self.stock, "_env_seen", {"mtime": None})
         self.send("!bob", "stock")
         self.assertIsNotNone(self.stock.in_stock_mode("!bob"))
@@ -272,6 +274,37 @@ class StockTests(tr.DispatcherReviewTests):
         src = (Path(__file__).resolve().parent.parent / "dispatcher" / "stock.py").read_text()
         body = src[src.index("def run_stock_tasks"):]
         self.assertLess(body.index("refresh_enabled_setting()"), body.index("if not enabled():"))
+
+    def test_finished_listings_are_deleted_after_the_history_period(self):
+        self.settings.STOCK_HISTORY_DAYS = 90
+        self._patch(self.stock, "_last_history_prune", 0)
+        ids = {}
+        for name in ("old gift", "old loan", "old expired", "new expired", "open offer"):
+            self.clear()
+            ids[name] = self.offer("!ann", name)
+        self.assertEqual(len(set(ids.values())), 5)
+        now_ts = int(time.time())
+        old, recent = now_ts - 100 * 86400, now_ts - 10 * 86400
+        with self.gb_db._conn() as conn:
+            rows = {"old gift": ("claimed", "give", old), "old loan": ("claimed", "borrow", old),
+                    "old expired": ("expired", "share", old), "new expired": ("expired", "share", recent)}
+            for name, (status, kind, ts) in rows.items():
+                conn.execute("UPDATE stock_items SET status = ?, offer_type = ?, updated_at = ? WHERE id = ?", (status, kind, ts, ids[name]))
+            conn.execute("INSERT INTO stock_matches (need_id, offer_id, notified_at) VALUES (?, ?, ?)", (999, ids["old gift"], old))
+            conn.execute("INSERT INTO stock_reservations (stock_item_id, reserver_node_id, status, reserved_at, expires_at) "
+                         "VALUES (?, '!bob', 'claimed', ?, ?)", (ids["old gift"], old, old))
+        self.stock.run_stock_tasks(datetime.fromtimestamp(now_ts, self.core.local_tz))
+        left = {name for name, item_id in ids.items() if self.stock.get_item(item_id)}
+        self.assertEqual(left, {"old loan", "new expired", "open offer"})  # an item still out on loan is kept
+        with self.gb_db._conn() as conn:
+            for table, column in (("stock_events", "stock_item_id"), ("stock_reservations", "stock_item_id"), ("stock_matches", "offer_id")):
+                n = conn.execute(f"SELECT COUNT(*) FROM {table} WHERE {column} IN (?, ?)", (ids["old gift"], ids["old expired"])).fetchone()[0]
+                self.assertEqual(n, 0, table)
+        self.settings.STOCK_HISTORY_DAYS = 0  # 0 keeps everything
+        self._patch(self.stock, "_last_history_prune", 0)
+        with self.gb_db._conn() as conn:
+            conn.execute("UPDATE stock_items SET status = 'expired', updated_at = ? WHERE id = ?", (old, ids["new expired"]))
+            self.assertEqual(self.stock.prune_history(conn, now_ts), 0)
 
     def test_owner_and_operator_removal(self):
         item = self.offer("!ann", "chainsaw help/service")

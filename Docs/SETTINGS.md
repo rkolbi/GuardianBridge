@@ -131,7 +131,10 @@ MAP edits these on the **Radio** tab, NOAA card.
 | `INTERNET_UP_AFTER_MINS` | 3 | | Internet is reported back after this many minutes of good checks. |
 | `DISK_FREE_WARN_PERCENT` | 5 | | Warn admins when free space on the data drive falls below this percentage. |
 | `AUTO_BACKUP_INTERVAL_HOURS` | 6 | MAP | Hours between automatic database backups in `AutoBackUp/`. 0 turns them off. |
-| `AUTO_BACKUP_KEEP` | 56 | | Automatic backups kept; older ones are deleted. 0 keeps all. |
+| `AUTO_BACKUP_RECENT` | 8 | | The newest automatic backups always kept (2 days at one every 6 hours). |
+| `AUTO_BACKUP_DAILY_DAYS` | 14 | | Beyond those, the newest backup of each day is kept for this many days; older ones are deleted. 0 keeps only the recent ones. |
+| `AUTO_BACKUP_KEEP` | 56 | | Most automatic backups kept, whatever the two settings above allow. 0 means no count limit. |
+| `AUTO_BACKUP_MAX_MB` | 500 | | Most space all automatic backups together may use; the oldest are deleted first, the newest is always kept. A backup is skipped when it would leave the disk nearly full. 0 means no size limit. |
 | `EXTERNAL_BACKUP_DIR` | /mnt/USB/GuardianBridge-backups | | Where the nightly copy to a backup drive goes (`scripts/copy_backups_to_usb.py`). |
 
 ## Community stock
@@ -144,4 +147,5 @@ MAP edits these on the **Radio** tab, NOAA card.
 | `STOCK_NEED_HOURS` | 72 | MAP | How long a request stays open when the member does not say. |
 | `STOCK_BORROW_DAYS` | 7 | MAP | Borrowed items are due back this many days after pickup. |
 | `STOCK_MODE_TIMEOUT_MINUTES` | 10 | MAP | Stock mode (after sending `STOCK`) ends after this many idle minutes. |
+| `STOCK_HISTORY_DAYS` | 90 | | Finished listings (handed over, returned, fulfilled, expired, removed, lost) and their history are deleted this many days after they finished. `0` keeps them. |
 | `STOCK_RESTRICTED_WORDS` | (none) | MAP | Comma-separated words that may not be offered or requested. |

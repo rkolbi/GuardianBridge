@@ -15,6 +15,11 @@ SupplementaryGroups=plugdev
 UMask=002
 Restart=always
 RestartSec=10
+# Memory: the receiver with rtl_fm and multimon-ng normally uses about 30 MB. A fault is
+# slowed at 96 MB and restarted at 128 MB instead of starving the whole computer.
+MemoryHigh=96M
+MemoryMax=128M
+OOMScoreAdjust=-300
 StandardOutput=journal
 StandardError=journal
 

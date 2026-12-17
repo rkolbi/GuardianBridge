@@ -91,6 +91,19 @@ def _import_dispatcher():
     return module
 
 
+
+def restore_settings_after(test, settings):
+    """Put every UPPER_CASE setting back when the test ends. Tests point settings at their own
+    temporary folders; left behind, a later test writes into (and recreates) a deleted folder."""
+    saved = {k: v for k, v in vars(settings).items() if k.isupper()}
+
+    def restore():
+        for k in [k for k in vars(settings) if k.isupper() and k not in saved]:
+            delattr(settings, k)
+        for k, v in saved.items():
+            setattr(settings, k, v)
+    test.addCleanup(restore)
+
 class DispatcherTests(unittest.TestCase):
     def _reset_db(self):
         self.dispatcher.gb_db._initialized = False
@@ -99,6 +112,7 @@ class DispatcherTests(unittest.TestCase):
 
     def setUp(self):
         self.dispatcher = _import_dispatcher()
+        restore_settings_after(self, self.dispatcher.settings)
         self.temp_dir = tempfile.TemporaryDirectory()
 
         self.dispatcher.settings.DATA_DIR = self.temp_dir.name
