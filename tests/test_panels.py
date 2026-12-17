@@ -1325,6 +1325,32 @@ class PanelRenderTests(unittest.TestCase):
         self.assertRegex(html, r'status-ok[^>]*>&#9679;</span> Radio firmware: <span class="font-mono ml-1">2.5.20.4c97351')
         self.assertNotIn("update available", html)
 
+    def test_panels_refuse_to_be_framed_by_other_sites(self):
+        import socket
+        import urllib.request
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        server = subprocess.Popen([PHP, "-d", f"auto_prepend_file={self.prepend}", "-d", f"session.save_path={self.sessions}",
+                                   "-S", f"127.0.0.1:{port}", "-t", str(self.www)],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(server.wait, 10)
+        self.addCleanup(server.terminate)
+        for _ in range(50):
+            try:
+                socket.create_connection(("127.0.0.1", port), 0.2).close()
+                break
+            except OSError:
+                time.sleep(0.1)
+        for path in ("map.php", "mop.php", "map-items/api_get_chat.php"):
+            try:
+                resp = urllib.request.urlopen(f"http://127.0.0.1:{port}/{path}", timeout=10)
+                headers = resp.headers
+            except urllib.error.HTTPError as e:  # the API answers 403 without a login: still protected
+                headers = e.headers
+            self.assertEqual(headers.get("X-Frame-Options"), "DENY", path)
+            self.assertEqual(headers.get("Content-Security-Policy"), "frame-ancestors 'none'", path)
+
     def test_clock_warning_shows_only_when_the_dispatcher_suspects_the_clock(self):
         status_file = self.base / "data" / "dispatcher_status.json"
         original_status = status_file.read_text()
@@ -1448,6 +1474,16 @@ class PanelRenderTests(unittest.TestCase):
         fingerprint = hashlib.sha256("\n".join(sorted(words)).encode()).hexdigest()
         self.assertIn(f"class-set: {fingerprint}", css.splitlines()[0],
                       "Panel classes changed: rebuild the CSS with `node scripts/build_map_css.mjs`")
+
+    def test_page_scripts_are_built_from_their_parts(self):
+        # map_app.js / mop_app.js are joined from panel_src/; an edit to only one side is caught here.
+        result = subprocess.run([sys.executable, str(REPO / "scripts" / "build_panel_js.py"), "--check"],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for name in ("map_app", "mop_app"):
+            parts = sorted((REPO / "panel_src" / name).glob("*.js"))
+            self.assertGreaterEqual(len(parts), 10, name)
+            self.assertTrue(all(len(p.read_text().splitlines()) < 600 for p in parts), name)
 
     def test_map_parts_refuse_direct_requests(self):
         parts = ["map-items/map_script.php", "map-items/mop_script.php", "map-items/mop_style.php"]

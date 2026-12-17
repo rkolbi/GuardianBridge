@@ -1,6 +1,8 @@
 """Weather station lookups, the data-clearing script, the release package and unused imports."""
 import ast
+import datetime
 import importlib
+import json
 import os
 import shutil
 import subprocess
@@ -58,6 +60,158 @@ class WeatherStationLookupTests(unittest.TestCase):
         source = (ROOT / "weather_fetcher.py").read_text()
         self.assertIn("for station_id in station_ids[:settings.WEATHER_MAX_STATIONS]:", source)
         self.assertEqual(self.settings.WEATHER_MAX_STATIONS, 5)
+
+
+class FakeResponse:
+    def __init__(self, payload=None, status=200, text=None):
+        self.payload, self.status_code = payload, status
+        self.text = text if text is not None else json.dumps(payload)
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise self_requests().exceptions.HTTPError(f"{self.status_code} error")
+
+    def json(self):
+        return json.loads(self.text)
+
+
+def self_requests():
+    return importlib.import_module("requests")
+
+
+class WeatherCycleTests(unittest.TestCase):
+    """One weather run from start to end, with NWS replaced by canned answers."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="gb-wxc-")
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        self.wf = importlib.import_module("weather_fetcher")
+        self.files = {name: os.path.join(self.dir, f"{name.lower()}.json") for name in
+                      ("WEATHER_CURRENT_FILE", "WEATHER_FORECAST_FILE", "WEATHER_ALERTS_FILE", "NWS_POINTS_CACHE_FILE")}
+        values = dict(self.files, WEATHER_FETCHER_LASTRUN_FILE=os.path.join(self.dir, "weather_fetcher.lastrun"),
+                      DATA_DIR=self.dir, LATITUDE=40.0, LONGITUDE=-90.0)
+        for name, value in values.items():
+            patcher = mock.patch.object(self.wf.settings, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.now = datetime.datetime.now(datetime.timezone.utc)
+        self.routes = {
+            "/points/": {"properties": {"forecast": "https://nws.invalid/forecast",
+                                        "observationStations": "https://nws.invalid/stations"}},
+            "/stations": {"features": [{"properties": {"stationIdentifier": s}} for s in ("KOLD", "KNONE", "KGOOD")]},
+            "/stations/KOLD/": self._obs(c=1.0, age_min=300),
+            "/stations/KNONE/": self._obs(c=None, age_min=5),
+            "/stations/KGOOD/": self._obs(c=10.0, age_min=20, rh=55.4),
+            "/forecast": {"properties": {"periods": [{"name": "Tonight", "shortForecast": "Clear"}]}},
+            "/alerts/": {"features": [
+                {"id": "a1", "properties": {"id": "a1", "event": "Flood Warning", "headline": "Flood",
+                                            "severity": "Severe", "geocode": {"SAME": ["012345"]},
+                                            "description": "Water rising.", "instruction": "Move up."}},
+                {"id": "junk"},
+            ]},
+        }
+        self.asked = []
+        patcher = mock.patch.object(self.wf.session, "get", self._get)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _obs(self, c, age_min, rh=50.0):
+        ts = (self.now - datetime.timedelta(minutes=age_min)).isoformat().replace("+00:00", "Z")
+        return {"properties": {"temperature": {"value": c}, "relativeHumidity": {"value": rh}, "timestamp": ts}}
+
+    def _get(self, url, timeout=None):
+        self.asked.append(url)
+        for key in sorted(self.routes, key=len, reverse=True):
+            if key in url:
+                answer = self.routes[key]
+                return answer if isinstance(answer, FakeResponse) else FakeResponse(answer)
+        raise AssertionError(f"unexpected URL {url}")
+
+    def _read(self, name):
+        with open(self.files[name]) as f:
+            return json.load(f)
+
+    def test_a_good_run_saves_alerts_the_freshest_reading_and_the_forecast(self):
+        self.assertEqual(self.wf.run_cycle(), 0)
+        current = self._read("WEATHER_CURRENT_FILE")
+        self.assertEqual((current["station_id"], current["temperature_f"], current["humidity"]), ("KGOOD", 50, 55))
+        self.assertAlmostEqual(current["observation_age_minutes"], 20, delta=1)
+        self.assertEqual(self._read("WEATHER_FORECAST_FILE")["periods"][0]["name"], "Tonight")
+        alerts = self._read("WEATHER_ALERTS_FILE")
+        self.assertEqual([(a["id"], a["event"], a["locations"]) for a in alerts], [("a1", "Flood Warning", ["012345"])])
+        self.assertTrue(os.path.exists(self.wf.settings.WEATHER_FETCHER_LASTRUN_FILE))
+        self.assertTrue(self.asked[0].startswith("https://api.weather.gov/alerts/"))  # alerts are fetched first
+
+    def test_alert_failure_keeps_the_old_alerts_and_marks_the_run_unhealthy(self):
+        self.wf.save_json(self.files["WEATHER_ALERTS_FILE"], [{"id": "old"}])
+        self.routes["/alerts/"] = FakeResponse({"error": "busy"}, status=503)
+        self.routes["/points/"] = FakeResponse({}, status=503)
+        self.assertEqual(self.wf.run_cycle(), 1)
+        self.assertEqual(self._read("WEATHER_ALERTS_FILE"), [{"id": "old"}])
+        self.assertFalse(os.path.exists(self.wf.settings.WEATHER_FETCHER_LASTRUN_FILE))
+
+    def test_alerts_still_saved_when_the_rest_of_nws_is_down(self):
+        self.routes["/points/"] = FakeResponse({}, status=500)
+        self.assertEqual(self.wf.run_cycle(), 0)
+        self.assertEqual(len(self._read("WEATHER_ALERTS_FILE")), 1)
+        self.assertFalse(os.path.exists(self.files["WEATHER_CURRENT_FILE"]))
+
+    def test_no_fresh_station_keeps_the_last_reading_or_writes_na(self):
+        for key in ("/stations/KGOOD/",):
+            self.routes[key] = FakeResponse(None, text="")  # empty body: no observation
+        self.wf.run_cycle()
+        self.assertEqual(self._read("WEATHER_CURRENT_FILE")["temperature_f"], "N/A")
+        self.wf.save_json(self.files["WEATHER_CURRENT_FILE"], {"temperature_f": 41})
+        self.wf.run_cycle()
+        self.assertEqual(self._read("WEATHER_CURRENT_FILE"), {"temperature_f": 41})  # aging, not erased
+
+    def test_a_station_that_answers_with_garbage_is_skipped(self):
+        self.routes["/stations/KOLD/"] = FakeResponse(None, text="<html>oops</html>")
+        self.assertEqual(self.wf.pick_observation(["KOLD", "KGOOD"])["_station_id"], "KGOOD")
+
+    def test_failed_forecast_keeps_the_old_forecast(self):
+        self.wf.save_json(self.files["WEATHER_FORECAST_FILE"], {"periods": ["old"]})
+        self.routes["/forecast"] = FakeResponse({}, status=500)
+        self.assertEqual(self.wf.run_cycle(), 0)
+        self.assertEqual(self._read("WEATHER_FORECAST_FILE"), {"periods": ["old"]})
+
+    def test_observation_times(self):
+        parse = self.wf._parse_observation_timestamp
+        self.assertEqual(parse("2026-12-17T10:00:00Z"), datetime.datetime(2026, 12, 17, 10, tzinfo=datetime.timezone.utc))
+        self.assertEqual(parse("2026-12-17T10:00:00").tzinfo, datetime.timezone.utc)  # no zone: taken as UTC
+        self.assertEqual(parse("2026-12-17T04:00:00-06:00").hour, 10)
+        for bad in (None, "", "not a time", 12):
+            self.assertIsNone(parse(bad))
+        self.assertEqual(self.wf._observation_is_fresh({}, 90), (False, None))
+
+    def test_a_second_copy_does_not_run(self):
+        with mock.patch.object(self.wf, "acquire_instance_lock", lambda path: False), \
+             mock.patch.object(self.wf, "run_cycle", side_effect=AssertionError("must not run")):
+            self.assertEqual(self.wf.main(), 0)
+
+    def test_save_json_never_leaves_a_half_written_file(self):
+        target = os.path.join(self.dir, "sub", "x.json")
+        self.wf.save_json(target, {"a": 1})
+        with mock.patch.object(self.wf.json, "dump", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                self.wf.save_json(target, {"a": 2})
+        with open(target) as f:
+            self.assertEqual(json.load(f), {"a": 1})
+
+
+class SettingsDocsTests(unittest.TestCase):
+    def test_every_setting_is_documented(self):
+        import re
+        code = (ROOT / "settings.py").read_text()
+        keys = set(re.findall(r'(?:getenv|_getenv_\w+|_env_\w+|_env)\(\s*["\']([A-Z0-9_]+)', code))
+        for php in (ROOT / "www").rglob("*.php"):
+            keys |= set(re.findall(r"gb_get_env_value\(\s*'([A-Z0-9_]+)'", php.read_text()))
+        example = set(re.findall(r"(?m)^#?([A-Z][A-Z0-9_]+)=", (ROOT / ".env.example").read_text()))
+        self.assertGreater(len(keys), 80)
+        doc = (ROOT / "Docs" / "SETTINGS.md").read_text()
+        missing = sorted(k for k in keys | example if f"`{k}`" not in doc)
+        self.assertEqual(missing, [], "add these to Docs/SETTINGS.md")
+        self.assertEqual(sorted(example - keys), [], ".env.example names settings nothing reads")
 
 
 class ClearAllDataTests(unittest.TestCase):

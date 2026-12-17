@@ -42,6 +42,7 @@ INCLUDE_PATHS = [
     "requirements-lock.txt",
     "tests",
     "gb_db.py",
+    "panel_src",
 ]
 EXCLUDE_DIR_NAMES = {"data", "AutoBackUp", "__pycache__", ".pytest_cache", ".git", ".idea", ".vscode"}
 EXCLUDE_SUFFIXES = {".pyc", ".pyo"}

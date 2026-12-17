@@ -1,5 +1,6 @@
 // GuardianBridge MAP page script. Values from the server come from window.GB_MAP_CFG,
 // set by map_script.php just before this file loads. Served as a static file so browsers cache it.
+// BUILT FILE: edit the parts in panel_src/map_app/, then run python3 scripts/build_panel_js.py.
     document.addEventListener('DOMContentLoaded', function() {
         // --- GLOBAL STATE & CONFIG ---
         let isStatusTabInitialized = false, isChatTabInitialized = false, isPollingActive = false;
@@ -59,6 +60,7 @@
         // login was lost. A banner says so when this page stops updating (see gbCheckStale).
         const gbConn = { lastOk: Date.now(), authLost: false, dash: null, visibleSince: Date.now() };
         const GB_STALE_MS = Math.max(30000, 3 * POLLING_INTERVAL);
+        // ===== panel_src/map_app/01-dashboard.js =====
         async function updateDashboardData() {
             if (updateDashboardInFlight) {
                 return updateDashboardInFlight;
@@ -423,6 +425,7 @@
             }
         });
 
+        // ===== panel_src/map_app/02-polling.js =====
         // --- ROBUST POLLING LOGIC ---
         function startStatusPolling() {
             if (isStatusPolling) return;
@@ -538,6 +541,7 @@
             }
         }
 
+        // ===== panel_src/map_app/03-formatting-and-ops-notes.js =====
         // --- UTILITY FUNCTIONS ---
         function escapeHTML(str) {
             if (typeof str !== 'string') return '';
@@ -811,6 +815,7 @@
             }
         }
 
+        // ===== panel_src/map_app/04-map-and-live-data.js =====
         // --- MAP FUNCTIONS ---
         const TILE_RADIUS_MILES = 25;
         const EARTH_RADIUS_MILES = 3958.8;
@@ -1159,6 +1164,7 @@
             lastPositionsSignature = positionsSignature;
         }
         
+        // ===== panel_src/map_app/05-chat-stream.js =====
         // --- CHAT FUNCTIONS ---
         let lastFetchedMessages = [];
         let chatMessageKeys = new Set();
@@ -1439,6 +1445,7 @@
             }
         }
 
+        // ===== panel_src/map_app/06-tabs-and-startup.js =====
         // --- "JUST IN TIME" INITIALIZATION & TAB LOGIC ---
         function initStatusTab() {
             updateNodeScopeUi();
@@ -1657,6 +1664,7 @@
             }
         });
 
+        // ===== panel_src/map_app/07-blocklist-and-forms.js =====
         // --- NEW: Blocklist Management Functions ---
     const blocklistContainer = document.getElementById('blocklist-container');
     const addBlocklistForm = document.getElementById('add-to-blocklist-form');
@@ -2044,6 +2052,7 @@
         const closeBroadcastModalBtnFooter = document.getElementById('close-broadcast-modal-btn-footer');
         const clearUserPasswordForm = document.getElementById('clear-user-password-form');
         
+        // ===== panel_src/map_app/08-chat-groups.js =====
         // --- EVENT LISTENERS FOR CHAT FILTERS ---
         document.getElementById('show-dms-checkbox')?.addEventListener('change', renderFilteredChat);
         document.getElementById('show-sms-checkbox')?.addEventListener('change', renderFilteredChat);
@@ -2379,6 +2388,7 @@
             if (isScrolledToBottom) { dmChatWindow.scrollTop = dmChatWindow.scrollHeight; }
         }
 
+        // ===== panel_src/map_app/09-users.js =====
         function setLocalUserRecord(nodeId, userData) {
             const targetNodeId = String(nodeId || userData?.node_id || '').trim();
             if (!targetNodeId || !userData || typeof userData !== 'object' || Array.isArray(userData)) {
@@ -2711,6 +2721,7 @@
             }, 50);
         }
 
+        // ===== panel_src/map_app/10-messages-and-dm.js =====
         function formatOptimisticChatTimestamp() {
             const now = new Date();
             const hh = String(now.getHours()).padStart(2, '0');

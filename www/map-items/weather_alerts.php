@@ -64,29 +64,52 @@ function gb_wx_time($value) {
     if (!is_string($value) || trim($value) === '') {
         return null;
     }
-    $ts = strtotime($value);
-    return $ts === false ? null : $ts;
-}
-
-function gb_wx_match_key($alert) {
-    $codes = $alert['locations'] ?? null;
-    $issued = $alert['issued'] ?? $alert['sent'] ?? null;
-    $event = strtolower(trim((string)($alert['event'] ?? '')));
-    if ($event === '' || !is_array($codes) || !$codes || !is_string($issued)
-        || !preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/D', $issued)) {
+    try {
+        // A time without a zone is the gateway's local time, as in the dispatcher.
+        return (new DateTime($value, gb_wx_local_tz()))->getTimestamp();
+    } catch (Exception $e) {
         return null;
     }
+}
+
+/** When an alert is over: its "expires" time, or "ends" only if it has no "expires" (as the dispatcher). */
+function gb_wx_expiry($alert) {
+    $expires = $alert['expires'] ?? null;
+    return gb_wx_time(($expires !== null && $expires !== '') ? $expires : ($alert['ends'] ?? null));
+}
+
+/** What identifies a warning across sources, or null when the evidence is missing (then it is
+    always shown). Mirrors _same_warning in dispatcher/weather.py. */
+function gb_wx_match_info($alert) {
+    $codes = $alert['locations'] ?? null;
+    $issued = $alert['issued'] ?? $alert['sent'] ?? null;
+    $event = mb_strtolower(trim((string)($alert['event'] ?? '')), 'UTF-8');
+    if ($event === '' || !is_array($codes) || !$codes || !is_string($issued)
+        || !preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/D', $issued)) {
+        return null;
+    }
+    $areas = [];
     foreach ($codes as $code) {
         if (!is_string($code) || !preg_match('/^[0-9]{6}$/D', $code)) {
             return null;
         }
+        // The first digit marks part of a county; NWS lists whole counties and the radio may
+        // send a part, so compare the state and county digits only.
+        $areas[substr($code, 1)] = true;
     }
     $time = gb_wx_time($issued);
     if ($time === null) {
         return null;
     }
-    sort($codes, SORT_STRING);
-    return $event . '|' . intdiv($time, 60) . '|' . implode(',', array_unique($codes));
+    ksort($areas, SORT_STRING);
+    return ['event' => $event, 'areas' => array_keys($areas), 'issued' => $time];
+}
+
+/** The same warning from the other source: same event and areas, issued under 2 minutes apart
+    (the radio gives the minute, NWS the second). */
+function gb_wx_same_warning($a, $b) {
+    return $a !== null && $b !== null && $a['event'] === $b['event'] && $a['areas'] === $b['areas']
+        && abs($a['issued'] - $b['issued']) < 120;
 }
 
 /**
@@ -110,7 +133,7 @@ function gb_active_weather_alerts($data_dir, $now = null) {
             if (!is_array($a) || !isset($a['headline']) || trim((string)$a['headline']) === '') {
                 continue;
             }
-            $expiry = gb_wx_time($a['expires'] ?? null) ?? gb_wx_time($a['ends'] ?? null);
+            $expiry = gb_wx_expiry($a);
             if ($expiry !== null && $expiry <= $now) {
                 continue;  // over
             }
@@ -140,7 +163,7 @@ function gb_active_weather_alerts($data_dir, $now = null) {
                 'source' => (string)($a['source'] ?? $src['source']),
                 'until' => $until,
                 'level' => ($sev === 'extreme' || $sev === 'severe') ? 'bad' : ($sev === 'moderate' ? 'warn' : 'info'),
-                '_match' => gb_wx_match_key($a),
+                '_match' => gb_wx_match_info($a),
                 '_rank' => ['extreme' => 0, 'severe' => 1, 'moderate' => 2, 'minor' => 3][$sev] ?? 4,
                 '_until' => $until_ts ?? PHP_INT_MAX,
             ];
@@ -150,11 +173,19 @@ function gb_active_weather_alerts($data_dir, $now = null) {
     $nws_events = [];
     foreach ($alerts as $a) {
         if ($a['source'] === 'NWS' && $a['_match'] !== null) {
-            $nws_events[$a['_match']] = true;
+            $nws_events[] = $a['_match'];
         }
     }
     $alerts = array_values(array_filter($alerts, function ($a) use ($nws_events) {
-        return $a['source'] === 'NWS' || $a['_match'] === null || !isset($nws_events[$a['_match']]);
+        if ($a['source'] === 'NWS') {
+            return true;
+        }
+        foreach ($nws_events as $nws) {
+            if (gb_wx_same_warning($a['_match'], $nws)) {
+                return false;  // NWS reports it too: shown once, with the NWS wording
+            }
+        }
+        return true;
     }));
     usort($alerts, function ($x, $y) {
         return [$x['_rank'], $x['_until'], $x['headline']] <=> [$y['_rank'], $y['_until'], $y['headline']];
@@ -205,7 +236,7 @@ function gb_weather_alert_detail($data_dir, $key, $now = null) {
             if (!is_array($a) || trim((string)($a['headline'] ?? '')) === '' || gb_wx_alert_key($src['source'], $a) !== $key) {
                 continue;
             }
-            $expiry = gb_wx_time($a['expires'] ?? null) ?? gb_wx_time($a['ends'] ?? null);
+            $expiry = gb_wx_expiry($a);
             if ($expiry !== null && $expiry <= $now) {
                 return null;  // over
             }

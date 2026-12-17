@@ -142,6 +142,11 @@ GuardianBridge is split into a core dispatcher package and supporting scripts. T
 - Builds `www/map-items/map.css`, the Tailwind CSS MAP uses, ahead of time (MAP no longer loads
   the 400 KB Tailwind runtime). Rerun after adding classes; a panel test fails until you do.
 
+`scripts/build_panel_js.py`, `panel_src/`
+- MAP's and MOP's page scripts (`www/map-items/map_app.js`, `mop_app.js`) are each one large function,
+  kept as smaller files by topic in `panel_src/map_app/` and `panel_src/mop_app/` and joined by this
+  script. Edit the parts, never the built files, then rerun it; a panel test fails until you do.
+
 `gb_db.py`
 - SQLite access layer for high-traffic data.
 

@@ -25,13 +25,17 @@ from collections import deque
 import settings
 
 SUSPECT_SECONDS = 600           # disagreements smaller than 10 minutes are not reported
-MESH_SAMPLE_MAX_AGE = 30 * 60   # radio-clock samples older than this are ignored
-MESH_MIN_SAMPLES = 3            # need a few packets before trusting the radio's clock
+# A quiet mesh may be heard only every hour or so; a clock error does not drift, so a few
+# samples over hours are as good as many in minutes.
+MESH_SAMPLE_MAX_AGE = 6 * 3600  # radio-clock samples older than this are ignored
+MESH_MIN_SAMPLES = 2            # need more than one packet before trusting the radio's clock
+CLOCK_STEP_SECONDS = 60         # the system clock was changed: earlier samples no longer apply
 _SANE_EPOCH = 1_704_067_200     # 2024-01-01: a radio without time reports 0 or a 1970 date
 _TIME_ERROR = 5                 # adjtimex(): "clock not synchronized"
 
 _lock = threading.Lock()
 _mesh_offsets = deque(maxlen=15)  # (monotonic time, system time minus radio time)
+_wall_minus_mono = None           # to notice the system clock being changed between samples
 _behind_at_start = None           # seconds the clock was behind the last recorded activity
 _last_suspect = False
 _libc = None
@@ -61,9 +65,15 @@ def note_mesh_time(rx_time, now=None):
         return
     if rx_time < _SANE_EPOCH:
         return
+    global _wall_minus_mono
     now = time.time() if now is None else now
+    mono = time.monotonic()
     with _lock:
-        _mesh_offsets.append((time.monotonic(), now - rx_time))
+        step = time.time() - mono
+        if _wall_minus_mono is not None and abs(step - _wall_minus_mono) > CLOCK_STEP_SECONDS:
+            _mesh_offsets.clear()  # someone or something set the clock: start over
+        _wall_minus_mono = step
+        _mesh_offsets.append((mono, now - rx_time))
 
 
 def mesh_offset():

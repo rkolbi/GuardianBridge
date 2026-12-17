@@ -76,10 +76,13 @@ def copy_private(src: Path, dest: Path):
 
 
 def prune(dest_dir: Path, keep_days: int) -> int:
+    """Remove copies older than keep_days, but never the newest database copy: if backups
+    stopped for a month, the drive must still hold the last good one."""
     cutoff = time.time() - keep_days * 86400
+    newest_db = newest_db_backup(dest_dir)
     removed = 0
     for path in dest_dir.iterdir():
-        if path.is_file() and path.stat().st_mtime < cutoff and path.name != "LATEST.txt":
+        if path.is_file() and path.stat().st_mtime < cutoff and path.name != "LATEST.txt" and path != newest_db:
             path.unlink()
             removed += 1
     return removed
@@ -250,9 +253,9 @@ def main() -> int:
     except Exception as e:  # never let the kit stop the database copy
         print(f"ERROR: could not build the rebuild kit: {e}", file=sys.stderr)
 
-    removed = prune(dest, max(1, args.keep_days))
     if not db_verified:
-        return 1
+        return 1  # nothing new and verified on the drive: keep every older copy
+    removed = prune(dest, max(1, args.keep_days))
     (dest / "LATEST.txt").write_text(f"{datetime.now().isoformat()}\n" + "\n".join(copied) + "\n")
     os.chmod(dest / "LATEST.txt", 0o600)
     if dest == Path(_setting("EXTERNAL_BACKUP_DIR", "/mnt/USB/GuardianBridge-backups")):

@@ -1,6 +1,7 @@
 """Tests for disaster-resilience features: NOAA radio alerts, admin notices, SOS fallback,
 offline coordinates, radio config and off-disk backups."""
 import importlib
+import io
 import json
 import os
 import sqlite3
@@ -499,6 +500,134 @@ class CopyToUsbTests(unittest.TestCase):
             self.assertTrue(any(n.startswith("env_") for n in names))
             self.assertEqual(os.stat(dest).st_mode & 0o777, 0o700)
             self.assertTrue(all(os.stat(dest / n).st_mode & 0o077 == 0 for n in names))
+
+
+
+class UsbCopyTests(unittest.TestCase):
+    """copy_backups_to_usb.py run in-process, with a temp folder standing in for the USB drive."""
+
+    def setUp(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("copy_backups_to_usb_under_test",
+                                                      REPO / "scripts" / "copy_backups_to_usb.py")
+        self.usb = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.usb)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.backups = self.root / "AutoBackUp"
+        self.backups.mkdir()
+        self.dest = self.root / "usb"
+        self.env = self.root / ".env"
+        self.env.write_text("EMAIL_PASS=x\n")
+        self.usb.settings = None  # never the live settings (and so never the live data folder)
+        self.real_mount_ok = self.usb.mounted_drive_ok
+        for name, value in {"mounted_drive_ok": lambda dest: True,
+                            "build_rebuild_kit": self._fake_kit}.items():
+            patcher = mock.patch.object(self.usb, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _fake_kit(self, target):
+        target.write_bytes(b"kit")
+        return ["code"], []
+
+    def _db(self, name, good=True, age_days=0):
+        path = self.backups / name
+        if good:
+            with sqlite3.connect(path) as conn:
+                conn.execute("CREATE TABLE IF NOT EXISTS t(x)")
+            conn.close()
+        else:
+            path.write_bytes(b"not a database" * 100)
+        when = time.time() - age_days * 86400
+        os.utime(path, (when, when))
+        return path
+
+    def _run(self, *extra):
+        argv = ["copy", "--dest", str(self.dest), "--backup-dir", str(self.backups), "--env-file", str(self.env), *extra]
+        with mock.patch.object(sys, "argv", argv), mock.patch("sys.stdout", new_callable=io.StringIO), \
+             mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            code = self.usb.main()
+        return code, err.getvalue()
+
+    def _age(self, name, days):
+        when = time.time() - days * 86400
+        os.utime(self.dest / name, (when, when))
+
+    def test_newest_good_backup_is_copied_once_and_listed(self):
+        self._db("guardianbridge_db_20261201_000000.db", age_days=2)
+        self._db("guardianbridge_db_20261202_000000.db")
+        self.assertEqual(self._run()[0], 0)
+        self.assertTrue((self.dest / "guardianbridge_db_20261202_000000.db").exists())
+        self.assertFalse((self.dest / "guardianbridge_db_20261201_000000.db").exists())
+        self.assertIn("guardianbridge_db_20261202_000000.db", (self.dest / "LATEST.txt").read_text())
+        self.assertEqual(self._run()[0], 0)  # already there and still good: fine
+
+    def test_damaged_backup_is_not_copied(self):
+        self._db("guardianbridge_db_20261202_000000.db", good=False)
+        code, err = self._run()
+        self.assertEqual(code, 1)
+        self.assertIn("failed integrity check", err)
+        self.assertFalse((self.dest / "guardianbridge_db_20261202_000000.db").exists())
+
+    def test_no_backups_at_all_is_an_error(self):
+        code, err = self._run()
+        self.assertEqual(code, 1)
+        self.assertIn("no database backups", err)
+
+    def test_damaged_copy_on_the_drive_is_reported(self):
+        self._db("guardianbridge_db_20261202_000000.db")
+        self.dest.mkdir()
+        (self.dest / "guardianbridge_db_20261202_000000.db").write_bytes(b"x" * 500)
+        code, err = self._run()
+        self.assertEqual(code, 1)
+        self.assertIn("existing drive copy failed verification", err)
+
+    def test_old_copies_are_pruned_after_a_good_run(self):
+        self._db("guardianbridge_db_20261101_000000.db")
+        self._run()
+        self._age("guardianbridge_db_20261101_000000.db", 40)
+        (self.dest / "env_20261101.txt").write_text("old")
+        self._age("env_20261101.txt", 40)
+        self._db("guardianbridge_db_20261210_000000.db")
+        self.assertEqual(self._run()[0], 0)
+        self.assertFalse((self.dest / "guardianbridge_db_20261101_000000.db").exists())
+        self.assertFalse((self.dest / "env_20261101.txt").exists())
+
+    def test_last_good_copy_survives_a_month_of_failed_backups(self):
+        self._db("guardianbridge_db_20261101_000000.db")
+        self._run()
+        self._age("guardianbridge_db_20261101_000000.db", 60)
+        (self.backups / "guardianbridge_db_20261101_000000.db").unlink()
+        self._db("guardianbridge_db_20261231_000000.db", good=False)  # every later backup is bad
+        self.assertEqual(self._run()[0], 1)
+        self.assertTrue((self.dest / "guardianbridge_db_20261101_000000.db").exists())
+        for f in self.dest.iterdir():
+            self._age(f.name, 60)
+        self.usb.prune(self.dest, 30)  # even a direct prune keeps it
+        self.assertEqual(sorted(p.name for p in self.dest.iterdir()),
+                         ["LATEST.txt", "guardianbridge_db_20261101_000000.db"])
+        self.assertTrue((self.dest / "guardianbridge_db_20261101_000000.db").exists())
+
+    def test_a_failed_rebuild_kit_never_stops_the_database_copy(self):
+        self._db("guardianbridge_db_20261202_000000.db")
+        with mock.patch.object(self.usb, "build_rebuild_kit", side_effect=OSError("disk full")):
+            code, err = self._run()
+        self.assertEqual(code, 0)
+        self.assertIn("could not build the rebuild kit", err)
+        self.assertTrue((self.dest / "guardianbridge_db_20261202_000000.db").exists())
+
+    def test_blank_destination_does_nothing(self):
+        with mock.patch.object(sys, "argv", ["copy", "--dest", ""]), mock.patch("sys.stdout", new_callable=io.StringIO):
+            self.assertEqual(self.usb.main(), 0)
+
+    def test_an_empty_mount_point_on_the_system_disk_is_refused(self):
+        target = self.root / "usb" / "GuardianBridge-backups"  # need not exist yet
+        with mock.patch.object(os.path, "ismount", lambda p: str(p) in ("/", str(self.root))):
+            self.assertTrue(self.real_mount_ok(target))  # under a mounted drive
+        with mock.patch.object(os.path, "ismount", lambda p: str(p) == "/"):
+            self.assertFalse(self.real_mount_ok(target))  # drive missing: would land on the system disk
 
 
 if __name__ == "__main__":

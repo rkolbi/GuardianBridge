@@ -1,5 +1,6 @@
 // GuardianBridge MOP page script. Values from the server come from window.GB_MOP_CFG,
 // set by mop_script.php just before this file loads. Served as a static file so browsers cache it.
+// BUILT FILE: edit the parts in panel_src/mop_app/, then run python3 scripts/build_panel_js.py.
         document.addEventListener('DOMContentLoaded', function() {
             // --- GLOBAL STATE & CONFIG ---
             let map;
@@ -88,6 +89,7 @@
             const TILE_RADIUS_MILES = 25;
             const EARTH_RADIUS_MILES = 3958.8;
 
+            // ===== panel_src/mop_app/01-formatting.js =====
             function getTileBounds(lat, lon, radiusMiles) {
                 const latNum = Number(lat);
                 const lonNum = Number(lon);
@@ -295,6 +297,7 @@
                 }
             }
 
+            // ===== panel_src/mop_app/02-map-and-node-list.js =====
             function initMap() {
                 const tileBounds = getTileBounds(GATEWAY_LAT, GATEWAY_LON, TILE_RADIUS_MILES);
                 const mapOptions = { minZoom: 10 };
@@ -617,6 +620,7 @@
                 tbody.innerHTML = rows.join('');
             }
 
+            // ===== panel_src/mop_app/03-sos-popup.js =====
             function updateSosBanner(nodes) {
                 const sosBanner = document.getElementById('sos-banner');
                 const sosBannerTitle = document.getElementById('sos-banner-title');
@@ -970,6 +974,7 @@
                 positionSosPopup();
             }
 
+            // ===== panel_src/mop_app/04-operator-safety.js =====
             // ===== Operator safety: frozen-screen banner, sound unlock, SOS attention, readiness, welfare =====
             const gbOps = {
                 lastOkPoll: Date.now(),
@@ -1310,6 +1315,7 @@
                 }, 30000);
             }
 
+            // ===== panel_src/mop_app/05-sos-sound-and-markers.js =====
             function ensureSosAudioContext() {
                 if (!sosAudioContext) {
                     const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -1463,6 +1469,7 @@
                 lastPositionsSignature = positionsSignature;
             }
 
+            // ===== panel_src/mop_app/06-dashboard-and-chat-stream.js =====
             async function updateDashboardData() {
                 if (updateDashboardInFlight) {
                     return updateDashboardInFlight;
@@ -1829,6 +1836,7 @@
                 }
             }
 
+            // ===== panel_src/mop_app/07-blocklist-and-user-records.js =====
             // --- Blocklist Management (Admin Actions) ---
             const blocklistContainer = document.getElementById('blocklist-container');
             const addBlocklistForm = document.getElementById('add-to-blocklist-form');
@@ -2116,6 +2124,7 @@
                 }, 50);
             }
 
+            // ===== panel_src/mop_app/08-chat-groups-and-dm.js =====
             function normalizeTagName(value) {
                 return String(value || '').trim().toUpperCase();
             }
@@ -2669,6 +2678,7 @@
                     });
             }
 
+            // ===== panel_src/mop_app/09-user-info-and-ops-notes.js =====
             function toggleJobFields(form) {
                 if (!form) return;
                 const typeSelector = form.querySelector('.job-type-selector');
@@ -3059,6 +3069,7 @@
             });
             toggleJobFields(document.getElementById('broadcast-edit-form'));
 
+            // ===== panel_src/mop_app/10-modals-and-admin-tables.js =====
             // --- Confirm Modal ---
             const confirmModal = document.getElementById('confirm-action-modal');
             const confirmModalText = document.getElementById('confirm-modal-text');
@@ -3392,6 +3403,7 @@
 
             }
 
+            // ===== panel_src/mop_app/11-polling-and-startup.js =====
             function startStatusPolling() {
                 if (isStatusPolling) return;
                 isStatusPolling = true;

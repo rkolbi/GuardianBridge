@@ -44,6 +44,8 @@ We will review your pull request as soon as possible.
 
 Use an isolated checkout with simulated radio and mail interfaces. Keep real credentials and runtime data out of fixtures. Install the project dependencies and pytest in a test environment. The panel tests use PHP with SQLite and Node.js. Socket tests require local socket access.
 
+MAP's and MOP's page scripts are built from `panel_src/`: change the parts there, then run `python3 scripts/build_panel_js.py`. Never edit `www/map-items/map_app.js` or `mop_app.js` directly.
+
 ```bash
 .venv/bin/python -m pytest -q
 find www -name '*.php' -exec php -l {} \;

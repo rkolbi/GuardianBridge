@@ -10,6 +10,26 @@ The configured version remains **v1.6.0**. This update adds nullable SQLite colu
 - MAP and MOP show queue counts, delivery outcomes, reasons for degraded operation, deployment information and backup evidence. Weather alerts include source, issue time and expiration.
 - Release manifests now include a SHA-256 digest for every archived file. The [quick reference](Docs/QUICK_REFERENCE.md) covers incident selection and welfare replies.
 
+### December 17, 2026 · Refinements
+
+No database or service changes; nothing to restart.
+
+- **Fix:** MAP could list a weather warning twice that members are sent once. When NOAA Weather Radio and NWS report the same warning, the dispatcher sends it once even if the radio names part of a county (NWS names the whole county) or the issue times straddle a minute. MAP now uses the same rule, and also reads times without a time zone in the gateway's zone, as the dispatcher does. A new test feeds both the same alert files (known cases plus 150 random sets) and requires the same result.
+- New tests for mesh commands (phone, address, active SOS list, email blocklist, tag channels and temporary groups) and for the actions MAP and MOP queue (relay, direct message, broadcast, tag send, SOS clear, welfare check, radio change, vacuum). Command coverage rose from 66% to 86%.
+- `.env.example` lists, commented out, the settings MAP > Settings cannot change. A test keeps `Docs/SETTINGS.md` listing every setting the code reads.
+
+### December 17, 2026 · Second review
+
+No database changes. Update the Python packages (`.venv/bin/pip install -r requirements-lock.txt`), then restart the dispatcher and the NOAA receiver (check for an active SOS first).
+
+- **Fix:** the USB backup copy removed every copy older than 30 days even on nights it saved nothing new. If backups had failed for a month, the drive would have lost its last good database copy. The newest database copy on the drive is now always kept, and old copies are removed only after a night that saved a verified new one.
+- **Fix:** MAP showed the gateway itself as last heard months ago: a radio never hears itself, so its record froze when first saved. While the radio is connected, the gateway now counts as heard (refreshed every 5 minutes).
+- The clock check needs only 2 radio times within 6 hours (was 3 within 30 minutes), so it works on a quiet mesh. Radio times from before the system clock was changed are dropped.
+- MAP and MOP tell browsers never to show them inside another site's frame (a hidden frame could trick a signed-in admin into clicking). They also send `nosniff` and a same-origin referrer policy.
+- Security updates: certifi 2026.11.20, idna 3.22, python-dotenv 1.2.4, requests 2.34.2, urllib3 2.8.1, Pygments 2.21.0 (now listed in the lock file; it was installed unlisted), and pytz 2026.6 time-zone data. soupsieve stays at 2.10: the fixed versions need Python 3.11.5 or newer (Debian 12 has 3.11.2), and GuardianBridge never uses the CSS selectors those flaws affect.
+- MAP's and MOP's page scripts (3,100 and 3,800 lines) are kept as about a dozen files each in `panel_src/` and built with `scripts/build_panel_js.py`; the browser gets the same file as before.
+- New tests: personal SOS contacts (`sos_notify`: emails, node IDs, user names, drills), a full weather fetch run (alerts first, failures keep the last good data) and the USB backup copy.
+
 ### December 17, 2026 · Clock and installer review
 
 - **Fix:** a clock corrected by a time server (a computer without a clock battery that booted offline after a power cut) made the dispatcher's watchdog think every worker had hung, so it restarted and logged a fault. The watchdog and the "radio hears nothing" check now time intervals with a clock that never jumps.

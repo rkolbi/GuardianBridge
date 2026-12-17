@@ -168,6 +168,22 @@ class DeepReviewTests(tr.DispatcherReviewTests):
         self.assertEqual(self.gb_db.get_node_status("!recent")["latitude"], 40.7)
         self.assertTrue(self.core.node_is_reachable("!recent"))
 
+    def test_gateway_counts_as_heard_while_its_radio_is_connected(self):
+        # The radio never hears itself: its own record froze at the first time it was stored,
+        # and MAP showed the gateway as last heard months ago.
+        now = time.time()
+        gw = "!gw000001"
+        self._patch(self.core, "gateway_node_id", gw)
+        self.gb_db.upsert_node_status(gw, {"lastHeard": now - 200 * 86400})
+        radio = Radio()
+        radio.nodes = {gw: {"num": 1, "user": {"id": gw}, "role": 0}}
+        self.core.iface = radio
+        self.core.update_node_statuses()
+        heard = self.gb_db.get_node_status(gw)["lastHeard"]
+        self.assertAlmostEqual(heard, time.time(), delta=5)
+        self.core.update_node_statuses()  # within 5 minutes: the stored row is left alone
+        self.assertEqual(self.gb_db.get_node_status(gw)["lastHeard"], heard)
+
     # --- 5. stale weather -------------------------------------------------------------------
     def test_old_weather_reading_is_labelled(self):
         now = datetime(2026, 12, 11, 12, 0, tzinfo=self.core.local_tz)

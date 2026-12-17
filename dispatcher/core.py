@@ -493,8 +493,11 @@ def update_node_statuses(now=None):
             my_role_int = my_node.get("role", 0)
             my_role_name = config_pb2.Config.DeviceConfig.Role.Name(my_role_int)
             existing_gateway = existing_statuses.get(gateway_node_id, {})
+            # The gateway never hears itself, so the radio's record of it goes stale: while the
+            # radio is connected, it counts as heard now. Refreshed every 5 minutes, not on every
+            # pass, so the stored row is not rewritten each time.
             gateway_last_heard = existing_gateway.get("lastHeard")
-            if not isinstance(gateway_last_heard, (int, float)):
+            if not isinstance(gateway_last_heard, (int, float)) or time.time() - gateway_last_heard >= 300:
                 gateway_last_heard = time.time()
             desired_statuses[gateway_node_id] = {
                 "role": my_role_name,

@@ -19,12 +19,10 @@
 import os
 import json
 import datetime
-import pytz
 import logging
 import requests
 import time
 import sys
-from tzlocal import get_localzone_name
 from urllib3.util.retry import Retry
 from requests.adapters import HTTPAdapter
 import settings
@@ -247,109 +245,124 @@ def save_json(filepath, data):
     os.replace(temp_path, filepath)
 
 # Main logic
-if __name__ == "__main__":
+def pick_observation(station_ids):
+    """The first of the nearest stations with a fresh temperature reading, or None."""
+    obs = None
+
+    if station_ids:
+        # Only the nearest few: when NWS is struggling, trying every station in the
+        # list (often 25+) each run only adds load and delay.
+        for station_id in station_ids[:settings.WEATHER_MAX_STATIONS]:
+            logging.info(f"Attempting to fetch data for station ID: {station_id}")
+            current_obs = fetch_current_observation(station_id)
+
+            if current_obs and current_obs.get("temperature", {}).get("value") is not None:
+                is_fresh, age_minutes = _observation_is_fresh(
+                    current_obs, settings.WEATHER_DATA_MAX_AGE_MINUTES
+                )
+                if is_fresh:
+                    logging.info(f"Successfully found valid data from station: {station_id}")
+                    obs = current_obs
+                    obs["_station_id"] = station_id
+                    obs["_age_minutes"] = age_minutes
+                    break
+                else:
+                    age_note = f"{age_minutes:.1f} min" if age_minutes is not None else "unknown age"
+                    logging.warning(
+                        f"Station {station_id} has stale observation data ({age_note}). Trying next station."
+                    )
+            else:
+                logging.warning(f"Station {station_id} has no recent temperature data. Trying next station.")
+    return obs
+
+
+def run_cycle():
+    """One fetch: alerts first, then observation and forecast. Returns the exit code."""
+    logging.info("Starting weather fetch cycle...")
+    # Alerts are the most safety-critical data: fetch them first and on their own,
+    # so a failure in points/observations/forecast can never block them.
+    alerts_ok = update_alerts_file()
+
+    points, station_ids = nws_points_and_stations()
+
+    if not points:
+        logging.critical("Could not fetch NWS point data. Skipping observations and forecast this cycle.")
+        return 0 if alerts_ok else 1
+
+    try:
+        forecast_url = points.get("forecast")
+
+        obs = pick_observation(station_ids)
+
+        if obs:
+            temp_c = obs.get("temperature", {}).get("value")
+            humidity = obs.get("relativeHumidity", {}).get("value")
+            obs_timestamp = obs.get("timestamp")
+            station_id = obs.get("_station_id")
+            obs_age_minutes = obs.get("_age_minutes")
+            data = {
+                "temperature_f": round((temp_c * 9/5) + 32) if temp_c is not None else "N/A",
+                "humidity": round(humidity) if humidity is not None else "N/A",
+                "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                "observation_time": obs_timestamp,
+                "station_id": station_id,
+                "observation_age_minutes": round(obs_age_minutes, 1) if obs_age_minutes is not None else None,
+            }
+            save_json(settings.WEATHER_CURRENT_FILE, data)
+        else:
+            # Keep the last good observation; its timestamp shows it is aging.
+            if os.path.exists(settings.WEATHER_CURRENT_FILE):
+                logging.error("Could not retrieve valid observation data from any nearby station. Keeping last observation.")
+            else:
+                logging.error("Could not retrieve valid observation data from any nearby station. Writing N/A.")
+                data = {
+                    "temperature_f": "N/A",
+                    "humidity": "N/A",
+                    "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                    "observation_time": None,
+                    "station_id": None,
+                    "observation_age_minutes": None,
+                }
+                save_json(settings.WEATHER_CURRENT_FILE, data)
+
+        if forecast_url:
+            forecast = fetch_forecast_periods(forecast_url)
+        if forecast_url and forecast:
+            forecast_data = {
+                # --- TIMESTAMP CHANGE ---
+                "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                "periods": forecast
+            }
+            save_json(settings.WEATHER_FORECAST_FILE, forecast_data)
+
+    except Exception as e:
+        logging.error(f"An error occurred during weather/forecast fetch: {e}")
+
+    if alerts_ok:
+        # .lastrun marks a cycle where alerts are known-current; the admin panel
+        # health check turns yellow when it ages, which is what we want on failures.
+        try:
+            Path(settings.WEATHER_FETCHER_LASTRUN_FILE).touch()
+        except Exception as e:
+            logging.error(f"Could not create .lastrun file: {e}")
+    logging.info("Weather fetch cycle complete.")
+    return 0
+
+
+def main():
     lock_path = os.path.join(settings.DATA_DIR, "weather_fetcher.lock")
     if not acquire_instance_lock(lock_path):
         logging.warning("Weather fetcher already running. Exiting.")
-        sys.exit(0)
+        return 0
     limit_run_time(10 * 60, "Weather fetcher")
-
     try:
-        local_tz = pytz.timezone(get_localzone_name())
-        logging.info("Starting weather fetch cycle...")
-        # Alerts are the most safety-critical data: fetch them first and on their own,
-        # so a failure in points/observations/forecast can never block them.
-        alerts_ok = update_alerts_file()
-
-        points, station_ids = nws_points_and_stations()
-
-        if not points:
-            logging.critical("Could not fetch NWS point data. Skipping observations and forecast this cycle.")
-            sys.exit(0 if alerts_ok else 1)
-
-        try:
-            forecast_url = points.get("forecast")
-
-            obs = None
-
-            if station_ids:
-                # Only the nearest few: when NWS is struggling, trying every station in the
-                # list (often 25+) each run only adds load and delay.
-                for station_id in station_ids[:settings.WEATHER_MAX_STATIONS]:
-                    logging.info(f"Attempting to fetch data for station ID: {station_id}")
-                    current_obs = fetch_current_observation(station_id)
-                    
-                    if current_obs and current_obs.get("temperature", {}).get("value") is not None:
-                        is_fresh, age_minutes = _observation_is_fresh(
-                            current_obs, settings.WEATHER_DATA_MAX_AGE_MINUTES
-                        )
-                        if is_fresh:
-                            logging.info(f"Successfully found valid data from station: {station_id}")
-                            obs = current_obs
-                            obs["_station_id"] = station_id
-                            obs["_age_minutes"] = age_minutes
-                            break
-                        else:
-                            age_note = f"{age_minutes:.1f} min" if age_minutes is not None else "unknown age"
-                            logging.warning(
-                                f"Station {station_id} has stale observation data ({age_note}). Trying next station."
-                            )
-                    else:
-                        logging.warning(f"Station {station_id} has no recent temperature data. Trying next station.")
-            
-            if obs:
-                temp_c = obs.get("temperature", {}).get("value")
-                humidity = obs.get("relativeHumidity", {}).get("value")
-                obs_timestamp = obs.get("timestamp")
-                station_id = obs.get("_station_id")
-                obs_age_minutes = obs.get("_age_minutes")
-                data = {
-                    "temperature_f": round((temp_c * 9/5) + 32) if temp_c is not None else "N/A",
-                    "humidity": round(humidity) if humidity is not None else "N/A",
-                    "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                    "observation_time": obs_timestamp,
-                    "station_id": station_id,
-                    "observation_age_minutes": round(obs_age_minutes, 1) if obs_age_minutes is not None else None,
-                }
-                save_json(settings.WEATHER_CURRENT_FILE, data)
-            else:
-                # Keep the last good observation; its timestamp shows it is aging.
-                if os.path.exists(settings.WEATHER_CURRENT_FILE):
-                    logging.error("Could not retrieve valid observation data from any nearby station. Keeping last observation.")
-                else:
-                    logging.error("Could not retrieve valid observation data from any nearby station. Writing N/A.")
-                    data = {
-                        "temperature_f": "N/A",
-                        "humidity": "N/A",
-                        "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                        "observation_time": None,
-                        "station_id": None,
-                        "observation_age_minutes": None,
-                    }
-                    save_json(settings.WEATHER_CURRENT_FILE, data)
-
-            if forecast_url:
-                forecast = fetch_forecast_periods(forecast_url)
-            if forecast_url and forecast:
-                forecast_data = {
-                    # --- TIMESTAMP CHANGE ---
-                    "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                    "periods": forecast
-                }
-                save_json(settings.WEATHER_FORECAST_FILE, forecast_data)
-
-        except Exception as e:
-            logging.error(f"An error occurred during weather/forecast fetch: {e}")
-
-        if alerts_ok:
-            # .lastrun marks a cycle where alerts are known-current; the admin panel
-            # health check turns yellow when it ages, which is what we want on failures.
-            try:
-                Path(settings.WEATHER_FETCHER_LASTRUN_FILE).touch()
-            except Exception as e:
-                logging.error(f"Could not create .lastrun file: {e}")
-        logging.info("Weather fetch cycle complete.")
+        return run_cycle()
     except RunTimeLimit:
         pass  # logged; the next run (in 5 minutes) starts fresh
     finally:
         release_instance_lock(lock_path)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

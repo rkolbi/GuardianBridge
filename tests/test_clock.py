@@ -20,9 +20,10 @@ class ClockTests(tr.DispatcherReviewTests):
         self.clock._mesh_offsets.clear()
         self.clock._behind_at_start = None
         self.clock._last_suspect = False
+        self.clock._wall_minus_mono = None
         self._patch(self.clock, "kernel_synced", lambda: False)  # offline unless a test says otherwise
 
-    def _radio_says(self, offset_seconds, n=3):
+    def _radio_says(self, offset_seconds, n=2):
         now = time.time()
         for _ in range(n):
             self.clock.note_mesh_time(now - offset_seconds, now)
@@ -50,7 +51,7 @@ class ClockTests(tr.DispatcherReviewTests):
         self.assertFalse(self.clock.status()["suspect"])
 
     def test_too_few_or_unset_radio_times_are_ignored(self):
-        self._radio_says(-3 * HOUR, n=2)
+        self._radio_says(-3 * HOUR, n=1)
         self.assertFalse(self.clock.status()["suspect"])
         self.clock._mesh_offsets.clear()
         for bad in (0, None, 86400, "x"):  # radio without time: 0 or 1970
@@ -86,3 +87,28 @@ class ClockTests(tr.DispatcherReviewTests):
             for i in range(3):
                 msg.on_meshtastic_message({"fromId": f"!a{i}", "rxTime": int(now - 4 * HOUR), "decoded": {}}, None)
         self.assertAlmostEqual(self.clock.mesh_offset(), 4 * HOUR, delta=5)
+
+    def test_a_quiet_mesh_is_enough(self):
+        # Two packets an hour apart (a quiet mesh) are enough; a clock error does not drift.
+        base = time.time()
+
+        def at(hours):  # both clocks move together, as they do when nobody changes the time
+            return mock.patch.multiple(self.clock.time, time=lambda: base + hours * HOUR,
+                                       monotonic=lambda: 1000.0 + hours * HOUR)
+        with at(0):
+            self.clock.note_mesh_time(base - 3 * HOUR)
+        with at(1):
+            self.clock.note_mesh_time(base + HOUR - 3 * HOUR)
+        with at(2):
+            self.assertTrue(self.clock.status()["suspect"])
+        with at(8):
+            self.assertIsNone(self.clock.mesh_offset())  # older than 6 h: no longer used
+
+    def test_samples_from_before_a_clock_change_are_dropped(self):
+        self._radio_says(-3 * HOUR)
+        self.assertTrue(self.clock.status()["suspect"])
+        real = time.time
+        with mock.patch.object(self.clock.time, "time", lambda: real() + 3 * HOUR):  # clock set right
+            self.clock.note_mesh_time(real() + 3 * HOUR, real() + 3 * HOUR)
+            self.assertIsNone(self.clock.mesh_offset())  # one fresh sample only: no verdict yet
+            self.assertFalse(self.clock.status()["suspect"])

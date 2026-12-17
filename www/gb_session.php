@@ -11,6 +11,14 @@ const GB_SESSION_DIR = '/var/lib/guardianbridge/sessions';
 const GB_SESSION_IDLE_SECONDS = 12 * 3600;
 
 function gb_session_start() {
+    // Every panel page and endpoint starts here: tell browsers never to show it inside another
+    // site's frame (a hidden frame could trick a signed-in admin into clicking buttons).
+    if (!headers_sent()) {
+        header('X-Frame-Options: DENY');
+        header("Content-Security-Policy: frame-ancestors 'none'");
+        header('X-Content-Type-Options: nosniff');
+        header('Referrer-Policy: same-origin');
+    }
     if (session_status() === PHP_SESSION_ACTIVE) {
         return true;
     }
