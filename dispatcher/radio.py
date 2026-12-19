@@ -546,6 +546,68 @@ def reboot_radio(actor="panel"):
     return "Radio rebooting in 5 s; the dispatcher reconnects by itself (about 30 s)."
 
 
+BOOT_REBOOT_FILE = os.path.join(settings.DATA_DIR, "radio_boot_reboot.json")
+BOOT_REBOOT_WINDOW_SECONDS = 30 * 60   # only on a start this soon after the computer booted
+BOOT_ID_FILE = "/proc/sys/kernel/random/boot_id"
+UPTIME_FILE = "/proc/uptime"
+
+
+def _read_first(path):
+    try:
+        with open(path) as f:
+            return f.read().split()[0].strip()
+    except (OSError, IndexError):
+        return None
+
+
+def reboot_after_server_boot():
+    """Reboot the radio once per computer boot, on the dispatcher's first start (see
+    settings.RADIO_REBOOT_AFTER_BOOT). Returns True if a reboot was sent: the caller then
+    exits so systemd starts the dispatcher again on the freshly rebooted radio.
+
+    The boot is recorded BEFORE the reboot is sent, so this can never loop: if the record
+    cannot be written, the radio is not rebooted.
+    """
+    if not int(getattr(settings, "RADIO_REBOOT_AFTER_BOOT", 1) or 0):
+        return False
+    boot_id = _read_first(BOOT_ID_FILE)
+    if not boot_id:
+        return False  # not Linux, or /proc unavailable: no way to tell one boot from the next
+    done = firmware.read_json(BOOT_REBOOT_FILE) or {}
+    if done.get("boot_id") == boot_id:
+        return False
+    try:
+        uptime = float(_read_first(UPTIME_FILE) or "inf")
+    except ValueError:
+        uptime = float("inf")
+    record = {"boot_id": boot_id, "at": datetime.now(core.local_tz).isoformat()}
+    if uptime > BOOT_REBOOT_WINDOW_SECONDS:
+        # The radio has been on a long while already: nothing to fix, just remember this boot.
+        record["rebooted"] = False
+        firmware.write_json(BOOT_REBOOT_FILE, record)
+        return False
+    if firmware.update_in_progress():
+        return False
+    record["rebooted"] = True
+    try:
+        firmware.write_json(BOOT_REBOOT_FILE, record)
+        if (firmware.read_json(BOOT_REBOOT_FILE) or {}).get("boot_id") != boot_id:
+            raise OSError("record not readable after writing")
+    except Exception as e:
+        logging.error(f"Not rebooting the radio after server start: could not record it ({e}).")
+        return False
+    _, node = _node()
+    with radio_lock, core.radio_io_lock:
+        node.reboot(5)
+    message = "Radio rebooted once after the server started (RADIO_REBOOT_AFTER_BOOT)."
+    logging.warning(message + " The dispatcher restarts and reconnects in about 30 s.")
+    try:
+        _record_change("dispatcher", "reboot_after_boot", True, message)
+    except Exception as e:
+        logging.error(f"Could not record the radio reboot: {e}")
+    return True
+
+
 def keep_change(actor="panel"):
     pending = pending_undo()
     if not pending:

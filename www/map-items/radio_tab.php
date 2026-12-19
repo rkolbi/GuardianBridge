@@ -420,7 +420,7 @@ function gb_radio_part_noaa($data_dir) {
             <?php foreach ($gb_noaa_status['scan'] as $gb_row): $gb_rf = number_format((float)($gb_row['frequency_mhz'] ?? 0), 3, '.', ''); ?>
                 <tr><td class="pr-4"><?= htmlspecialchars($gb_rf) ?> MHz</td><td class="pr-4 text-slate-400"><?= htmlspecialchars((string)($gb_row['channel'] ?? '')) ?></td><td class="pr-4"><?= htmlspecialchars(number_format((float)($gb_row['power_db'] ?? 0), 1)) ?> dB</td>
                     <td class="pr-4 text-slate-400"><?= htmlspecialchars($gb_nwr_likely($gb_rf)) ?></td>
-                    <td><button type="button" class="text-blue-300 underline" onclick="gbNoaaUse('<?= $gb_rf ?>')">use this</button></td></tr>
+                    <td><button type="button" class="btn btn-secondary btn-sm" onclick="gbNoaaUse('<?= $gb_rf ?>')">use this</button></td></tr>
             <?php endforeach; ?>
             </tbody></table>
         <?php else: ?>

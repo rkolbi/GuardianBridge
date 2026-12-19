@@ -1373,6 +1373,8 @@ linear-gradient(to right, #89B3F8, #A58AFB, #F485A5); }
         input[type="text"], input[type="email"], input[type="number"], input[type="time"], input[type="datetime-local"], input[type="password"], select, textarea { background-color: #1E1F20; border: 1px solid #3C4043; color: #E3E3E3; padding: 0.6rem 0.85rem; border-radius: 0.5rem; width: 100%; transition: all 0.2s; }
         input:focus, select:focus, textarea:focus { outline: none; border-color: #89B3F8; box-shadow: 0 0 0 2px rgba(137, 179, 248, 0.3); }
         input::placeholder, textarea::placeholder { color: #8E918F; }
+        /* map.css (loaded later) resets textarea padding; body raises this rule above that reset. */
+        body textarea { padding: 0.6rem 0.85rem; }
         input[type="checkbox"] { background-color: #3C4043; border-color: #8E918F; border-radius: 4px; }
         input[type="checkbox"]:checked { background-image: linear-gradient(to right, #89B3F8, #A58AFB); border-color: transparent; }
         .btn { padding: 9px 18px; border-radius: 8px; font-weight: 600; transition: all 0.2s; cursor: pointer; border: 1px solid transparent; }
@@ -1390,6 +1392,27 @@ linear-gradient(to right, #89B3F8, #A58AFB, #F485A5); }
         .status-warn { color: #FDD663; }
         .status-unknown { color: #8E918F; }
         .card { background-color: #1E1F20; border-radius: 0.75rem; border: 1px solid #3C4043; }
+        /* Small section heading inside a card, and label/value rows (Metrics & Queues, Actions queues). */
+        .gb-subhead { font-size: 0.8rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: #9AA0A6; margin: 0 0 0.5rem; }
+        .gb-kv { display: grid; grid-template-columns: 1fr auto; column-gap: 1.5rem; row-gap: 0.35rem; margin: 0; }
+        .gb-kv dt { color: #BDC1C6; }
+        .gb-kv dd { margin: 0; text-align: right; font-weight: 600; color: #F1F3F4; font-variant-numeric: tabular-nums; }
+        .gb-queue-wrap + .gb-queue-wrap, [data-gb-live] + [data-gb-live] > .gb-queue-wrap { border-top: 1px solid #3C4043; }
+        .gb-queue > summary { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: 0.7rem 0.25rem; cursor: pointer; color: #E3E3E3; font-weight: 500; list-style: none; }
+        .gb-queue > summary::-webkit-details-marker { display: none; }
+        .gb-queue > summary::before { content: "\25B8"; color: #8E918F; margin-right: 0.5rem; transition: transform 0.15s; }
+        .gb-queue[open] > summary::before { transform: rotate(90deg); }
+        .gb-queue > summary > span:first-child { flex: 1; }
+        .gb-count { min-width: 2rem; text-align: center; padding: 0.1rem 0.55rem; border-radius: 999px; font-size: 0.85rem; font-weight: 700; background: #2D2E30; color: #9AA0A6; }
+        .gb-count.gb-count-on { background: #FDD663; color: #131314; }
+        /* "Add new" forms: fields in equal columns with the button at the end of the row; one column on phones. */
+        .gb-add-form { display: grid; gap: 1rem; align-items: end; grid-template-columns: 1fr; }
+        .gb-add-form > div > input { width: 100%; }
+        @media (min-width: 900px) {
+            .gb-add-form-4 { grid-template-columns: repeat(4, minmax(0, 1fr)) auto; }
+            .gb-add-form-1 { grid-template-columns: minmax(0, 1fr) auto; }
+        }
+        .gb-queue-body { padding: 0.25rem 0.25rem 1rem 1.4rem; }
         /* "This page is not updating" warning (plain CSS so it shows even if styling fails to load). */
         #gb-stale-banner { position: sticky; top: 0; z-index: 1050; margin: 0 0 16px; padding: 10px 14px; border-radius: 8px; font-size: 15px; line-height: 1.4; color: #fff; background: #b91c1c; border: 2px solid #fecaca; box-shadow: 0 6px 24px rgba(0,0,0,0.5); }
         #gb-stale-banner[hidden] { display: none; }

@@ -10,6 +10,16 @@ The configured version remains **v1.6.0**. This update adds nullable SQLite colu
 - MAP and MOP show queue counts, delivery outcomes, reasons for degraded operation, deployment information and backup evidence. Weather alerts include source, issue time and expiration.
 - Release manifests now include a SHA-256 digest for every archived file. The [quick reference](Docs/QUICK_REFERENCE.md) covers incident selection and welfare replies.
 
+### December 18, 2026 · Replies, panels and radio start-up
+
+No database changes. Restart the dispatcher (check for an active SOS first) and refresh both panels.
+
+- Every member command now answers. `name/...` keeps the full name (up to 40 characters). `unsubscribe` asks first and deletes only after `unsubscribe yes`. Turning a service on or off, queuing an email and `tagsend` all confirm. A queued email says when it waits for the internet.
+- Words that are not commands get no reply, so a phone's autocorrect never sets one off. One exception: a bare number sent while that person's list of several active SOS alerts is open, with an SOS still active, gets "To answer an SOS send ACK n or RESPONDING n."
+- **Fix:** MAP showed every node as role CLIENT, and the dispatcher stored no node positions. The dispatcher read role and position from the wrong place in the radio library's node data (`user.role`, `position`). The SOS position request now waits its turn for the radio's serial link like every other write.
+- New setting `RADIO_REBOOT_AFTER_BOOT` (on by default): the gateway radio is rebooted once when the dispatcher first starts within 30 minutes of the computer booting. After a power-off, the USB radio cold-started with the computer, and other radios' delivery confirmations failed until it was rebooted. It happens at most once per boot, and only if the boot can be recorded first, so it can never loop. Startup takes about 30 s longer.
+- MAP: one Metrics & Queues card, compact queue lists on Actions, Add-new forms inside their cards, a red clear-SOS button, and "Not reported" for a missing role. MOP has MAP's look.
+
 ### December 17, 2026 · Refinements
 
 No database or service changes; nothing to restart.

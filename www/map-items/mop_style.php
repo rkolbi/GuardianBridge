@@ -990,4 +990,52 @@
         .modal-card, .chat-card {
             max-height: min(90vh, calc(100vh - var(--gb-top-reserve, 16px) - var(--gb-bottom-reserve, 16px))) !important;
         }
+
+        /* ---- MAP look: the same colours, cards and buttons as the admin panel (map.php). ---- */
+        :root {
+            --panel-bg: rgba(30, 31, 32, 0.95);
+            --panel-border: #3C4043;
+            --text: #E3E3E3;
+            --muted: #9AA0A6;
+            --accent: #89B3F8;
+            --warn: #FDD663;
+            --ok: #81C995;
+        }
+        html, body { background: #131314; }
+        .panel { box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45); }
+        .mop-brand { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--panel-border); }
+        .mop-brand img { width: 28px; height: 28px; flex-shrink: 0; }
+        .mop-brand-title { font-weight: 700; font-size: 0.95rem; line-height: 1.1; background: linear-gradient(to right, #60a5fa, #c084fc, #f87171); -webkit-background-clip: text; background-clip: text; color: transparent; }
+        .mop-brand-sub { font-size: 0.68rem; color: var(--muted); }
+        .panel-controls, .operator-bar { background: transparent; border-bottom-color: var(--panel-border); }
+        .card { background: #1E1F20; border-color: var(--panel-border); }
+        .panel-btn { color: #E3E3E3; background: #2D2E30; border: 1px solid transparent; font-weight: 600; }
+        .panel-btn:hover { background: #3C4043; border-color: transparent; }
+        .logout-btn, .node-scope-toggle { background: #3C4043; border: 1px solid transparent; color: #E3E3E3; font-weight: 600; }
+        .logout-btn:hover, .node-scope-toggle:hover { background: #525355; border-color: transparent; }
+        input[type="text"], input[type="email"], input[type="password"], input[type="number"], input[type="time"],
+        input[type="datetime-local"], textarea, select { background: #1E1F20; border-color: #3C4043; color: #E3E3E3; }
+        input:focus, textarea:focus, select:focus { border-color: #89B3F8; box-shadow: 0 0 0 2px rgba(137, 179, 248, 0.3); }
+        input::placeholder, textarea::placeholder { color: #8E918F; }
+        .btn { font-weight: 600; border: 1px solid transparent; background: #3C4043; color: #E3E3E3; transition: background 0.2s; }
+        .btn:hover { border-color: transparent; background: #525355; }
+        .btn-primary { background: #89B3F8; color: #131314; }
+        .btn-primary:hover { background: #A58AFB; }
+        .btn-secondary { background: #3C4043; color: #E3E3E3; }
+        .btn-secondary:hover { background: #525355; }
+        .btn-red { background: #F28B82; color: #131314; }
+        .btn-red:hover { background: #F485A5; }
+        .btn-green { background: #81C995; color: #131314; }
+        .btn-green:hover { background: #A5D6A7; }
+        .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+        /* Queues: one line each with a count; open by themselves when something is waiting. */
+        details.gb-qcard { display: block; }
+        details.gb-qcard > summary { display: flex; justify-content: space-between; align-items: center; gap: 8px; cursor: pointer; list-style: none; }
+        details.gb-qcard > summary::-webkit-details-marker { display: none; }
+        details.gb-qcard[open] > summary { margin-bottom: 10px; }
+        .gb-count { min-width: 1.8rem; text-align: center; padding: 1px 8px; border-radius: 999px; font-size: 0.75rem; font-weight: 700; background: #2D2E30; color: #9AA0A6; letter-spacing: 0; }
+        .gb-count.gb-count-on { background: #FDD663; color: #131314; }
+        /* Controls that do something are buttons, not underlined links. */
+        .gb-link-btn { display: inline-block; background: #3C4043; color: #E3E3E3; border: 0; border-radius: 6px; padding: 3px 10px; margin: 2px 0; font-size: 0.75rem; font-weight: 600; text-decoration: none; cursor: pointer; }
+        .gb-link-btn:hover { background: #525355; }
 </style>

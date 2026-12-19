@@ -558,6 +558,7 @@ if ($gb_live_tab !== '') {
     <div id="map"></div>
 
     <div id="left-panel" class="panel">
+        <div class="mop-brand"><img src="/map-items/map-logo.png" alt="" width="28" height="28"><div><div class="mop-brand-title">GuardianBridge</div><div class="mop-brand-sub">Operator Panel</div></div></div>
         <div class="panel-controls">
             <button class="panel-btn" data-admin-tab="chat">Chat</button>
             <button class="panel-btn" data-admin-tab="actions">Actions</button>

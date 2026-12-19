@@ -181,7 +181,7 @@ class DispatcherTests(unittest.TestCase):
 
         self.dispatcher.core.subscribers[sender_id]["email_send"] = True
         resp = self.dispatcher._cmd_send_email(sender_id, "to@x.com/Subject/Body")
-        self.assertIsNone(resp)
+        self.assertTrue(resp.startswith("Email queued."))
 
         queued = self.dispatcher.gb_db.fetch_outgoing_emails()
         self.assertEqual(len(queued), 1)

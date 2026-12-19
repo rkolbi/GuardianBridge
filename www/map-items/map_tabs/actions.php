@@ -1,7 +1,7 @@
 <?php if (!defined('GB_MAP')) { http_response_code(404); exit; } // part of map.php: not served on its own ?>
             <div id="actions-content" class="tab-content" style="display: none;">
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
-                    <div class="card p-6">
+                    <div class="card p-6 md:col-span-2">
                         <h2 class="text-2xl font-bold mb-4 text-slate-100">Manual Actions</h2>
                         <div class="flex flex-col sm:flex-row gap-4">
                             <form method="POST"><input type="hidden" name="action" value="run_weather_fetcher"><input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token) ?>"><button type="submit" class="btn btn-secondary w-full sm:w-auto">Fetch 
@@ -14,9 +14,12 @@ Weather Now</button></form>
                             </form>
                         </div>
                     </div>
+                    <div class="card p-6 md:col-span-2" id="queues-card">
+                        <h2 class="text-2xl font-bold mb-1 text-slate-100">Queues</h2>
+                        <p class="text-slate-400 text-sm mb-4">Each queue opens by itself when something is waiting.</p>
                     <div data-gb-live="email-queue" style="display: contents">
-                    <div class="card p-6">
-                        <h2 class="text-2xl font-bold mb-4 text-slate-100">Outgoing Email Queue (<?= intval($outgoing_email_count) ?>)</h2>                        <?php if (!empty($outgoing_emails)): ?>
+                    <div class="gb-queue-wrap">
+                        <details class="gb-queue"<?= intval($outgoing_email_count) > 0 ? ' open' : '' ?>><summary><span>Emails waiting to be sent</span><span class="gb-count<?= intval($outgoing_email_count) > 0 ? ' gb-count-on' : '' ?>"><?= intval($outgoing_email_count) ?></span></summary><div class="gb-queue-body">                        <?php if (!empty($outgoing_emails)): ?>
                             <?php if (count($outgoing_emails) >= $queue_preview_limit): ?>
                                 <p class="text-slate-500 text-xs mb-2">Showing latest <?= count($outgoing_emails) ?> entries for fast page load.</p>
                             <?php endif; ?>
@@ -38,11 +41,12 @@ Weather Now</button></form>
                         <?php else: ?>
                             <p class="text-slate-500">The outgoing email queue is empty.</p>
                         <?php endif; ?>
+                        </div></details>
                     </div>
                     </div>
                     <div data-gb-live="email-quarantine" style="display: contents">
-                    <div class="card p-6 md:col-span-2">
-                        <h2 class="text-2xl font-bold mb-4 text-slate-100">Outgoing Email Quarantine (<?= intval($outgoing_quarantine_count) ?>)</h2>
+                    <div class="gb-queue-wrap">
+                        <details class="gb-queue"<?= intval($outgoing_quarantine_count) > 0 ? ' open' : '' ?>><summary><span>Emails that could not be sent (quarantine)</span><span class="gb-count<?= intval($outgoing_quarantine_count) > 0 ? ' gb-count-on' : '' ?>"><?= intval($outgoing_quarantine_count) ?></span></summary><div class="gb-queue-body">
                         <?php if (!empty($outgoing_quarantine)): ?>
                             <?php if (count($outgoing_quarantine) >= $queue_preview_limit): ?>
                                 <p class="text-slate-500 text-xs mb-2">Showing latest <?= count($outgoing_quarantine) ?> entries for fast page load.</p>
@@ -71,11 +75,12 @@ Weather Now</button></form>
                         <?php else: ?>
                             <p class="text-slate-500">The quarantine is empty.</p>
                         <?php endif; ?>
+                        </div></details>
                     </div>
                     </div>
                     <div data-gb-live="failed-dms" style="display: contents">
-                    <div class="card p-6 md:col-span-2">
-                        <h2 class="text-2xl font-bold mb-4 text-slate-100">Queued Direct Messages (<?= intval($failed_dm_count) ?>)</h2>
+                    <div class="gb-queue-wrap">
+                        <details class="gb-queue"<?= intval($failed_dm_count) > 0 ? ' open' : '' ?>><summary><span>Direct messages waiting to retry</span><span class="gb-count<?= intval($failed_dm_count) > 0 ? ' gb-count-on' : '' ?>"><?= intval($failed_dm_count) ?></span></summary><div class="gb-queue-body">
                         <?php if (!empty($failed_dms)): ?>
                             <?php if (count($failed_dms) >= $queue_preview_limit): ?>
                                 <p class="text-slate-500 text-xs mb-2">Showing latest <?= count($failed_dms) ?> entries for fast page load.</p>
@@ -103,11 +108,12 @@ Weather Now</button></form>
                         <?php else: ?>
                             <p class="text-slate-500">The direct message queue is empty.</p>
                         <?php endif; ?>
+                        </div></details>
                     </div>
                     </div>
                     <div data-gb-live="dead-letters" style="display: contents">
-                    <div class="card p-6 md:col-span-2">
-                        <h2 class="text-2xl font-bold mb-4 text-slate-100">Command Dead-Letter Queue (<?= intval($command_dead_letter_count) ?>)</h2>
+                    <div class="gb-queue-wrap">
+                        <details class="gb-queue"<?= intval($command_dead_letter_count) > 0 ? ' open' : '' ?>><summary><span>Failed commands (dead letters)</span><span class="gb-count<?= intval($command_dead_letter_count) > 0 ? ' gb-count-on' : '' ?>"><?= intval($command_dead_letter_count) ?></span></summary><div class="gb-queue-body">
                         <?php if (!empty($command_dead_letters)): ?>
                             <?php if (count($command_dead_letters) >= $dead_letter_preview_limit): ?>
                                 <p class="text-slate-500 text-xs mb-2">Showing latest <?= count($command_dead_letters) ?> entries for fast page load.</p>
@@ -163,6 +169,8 @@ Weather Now</button></form>
                         <?php else: ?>
                             <p class="text-slate-500">No dead-letter command rows.</p>
                         <?php endif; ?>
+                        </div></details>
+                    </div>
                     </div>
                     </div>
                     <div class="card p-6 md:col-span-2">
@@ -170,9 +178,9 @@ Weather Now</button></form>
                         <div id="blocklist-container" class="space-y-2 mb-4 max-h-60 overflow-y-auto border border-slate-700 rounded-md p-3">
                             <p class="text-slate-500">Loading blocklist...</p>
                         </div>
-                        <form id="add-to-blocklist-form" class="flex items-center gap-4">
-                            <input type="email" id="new-blocked-email" placeholder="email-to-block@example.com" required class="flex-grow">
-                            <button type="submit" class="btn btn-primary">Add to Blocklist</button>
+                        <form id="add-to-blocklist-form" class="flex flex-wrap items-center gap-4">
+                            <input type="email" id="new-blocked-email" placeholder="email-to-block@example.com" required class="flex-grow min-w-[220px]">
+                            <button type="submit" class="btn btn-primary whitespace-nowrap">Add to Blocklist</button>
                         </form>
                     </div>
                     <div data-gb-live="audit" style="display: contents">
@@ -181,43 +189,24 @@ Weather Now</button></form>
                         <?php if (count($recent_audit_entries) >= $audit_preview_limit): ?>
                             <p class="text-slate-500 text-xs mb-2">Showing latest <?= count($recent_audit_entries) ?> entries for fast page load.</p>
                         <?php endif; ?>
-                        <p class="text-slate-400 text-sm mb-3">Scope: all audit events.</p>
-                        <div class="flex flex-wrap items-end gap-2 mb-4">
-                            <form method="POST" class="flex flex-wrap items-end gap-2">
-                                <input type="hidden" name="action" value="export_audit_log_json">
-                                <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token) ?>">
-                                <label class="text-xs text-slate-400">
-                                    Panel
-                                    <select name="audit_panel" class="mt-1 min-w-[120px]">
-                                        <option value="">All</option>
-                                        <option value="map">MAP only</option>
-                                        <option value="mop">MOP only</option>
-                                    </select>
-                                </label>
-                                <label class="text-xs text-slate-400">
-                                    Max rows
-                                    <input type="number" name="audit_limit" value="2000" min="1" max="10000" class="mt-1 w-28">
-                                </label>
-                                <button type="submit" class="btn btn-secondary">Export JSON</button>
-                            </form>
-                            <form method="POST" class="flex flex-wrap items-end gap-2">
-                                <input type="hidden" name="action" value="export_audit_log_csv">
-                                <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token) ?>">
-                                <label class="text-xs text-slate-400">
-                                    Panel
-                                    <select name="audit_panel" class="mt-1 min-w-[120px]">
-                                        <option value="">All</option>
-                                        <option value="map">MAP only</option>
-                                        <option value="mop">MOP only</option>
-                                    </select>
-                                </label>
-                                <label class="text-xs text-slate-400">
-                                    Max rows
-                                    <input type="number" name="audit_limit" value="2000" min="1" max="10000" class="mt-1 w-28">
-                                </label>
-                                <button type="submit" class="btn btn-secondary">Export CSV</button>
-                            </form>
-                        </div>
+                        <p class="text-slate-400 text-sm mb-3">Download the panel audit log (every admin and operator action).</p>
+                        <form method="POST" class="flex flex-wrap items-end gap-3 mb-4" id="audit-export-form">
+                            <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token) ?>">
+                            <label class="text-xs text-slate-400">
+                                Panel
+                                <select name="audit_panel" class="mt-1 block min-w-[140px] py-2 px-3">
+                                    <option value="">All</option>
+                                    <option value="map">MAP only</option>
+                                    <option value="mop">MOP only</option>
+                                </select>
+                            </label>
+                            <label class="text-xs text-slate-400">
+                                Max rows
+                                <input type="number" name="audit_limit" value="2000" min="1" max="10000" class="mt-1 block w-28 py-2 px-3">
+                            </label>
+                            <button type="submit" name="action" value="export_audit_log_csv" class="btn btn-secondary">Export CSV</button>
+                            <button type="submit" name="action" value="export_audit_log_json" class="btn btn-secondary">Export JSON</button>
+                        </form>
                         <?php if (!empty($recent_audit_entries)): ?>
                             <div class="space-y-2 max-h-72 overflow-y-auto border border-slate-700 rounded-md p-3">
                                 <?php foreach ($recent_audit_entries as $entry): ?>

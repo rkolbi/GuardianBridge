@@ -22,12 +22,15 @@ def request_fresh_position(node_id):
     try:
         from meshtastic.protobuf import mesh_pb2, portnums_pb2
 
-        core.iface.sendData(
-            mesh_pb2.Position(),
-            destinationId=node_id,
-            portNum=portnums_pb2.PortNum.POSITION_APP,
-            wantResponse=True,
-        )
+        # The radio library does not lock its serial writes: never at the same time as the
+        # sender thread or a radio settings change (both hold radio_io_lock).
+        with core.radio_io_lock:
+            core.iface.sendData(
+                mesh_pb2.Position(),
+                destinationId=node_id,
+                portNum=portnums_pb2.PortNum.POSITION_APP,
+                wantResponse=True,
+            )
         return True
     except Exception as e:
         logging.error(f"Could not request position from {node_id}: {e}")

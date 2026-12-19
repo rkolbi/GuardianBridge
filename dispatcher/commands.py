@@ -240,17 +240,33 @@ def _cmd_subscribe(sender: str, args: str):
     )
 
 
+UNSUBSCRIBE_CONFIRM_WORDS = ("yes", "confirm")
+NAME_MAX_CHARS = 40
+
+
 def _cmd_unsubscribe(sender: str, args: str):
+    """Deleting a member is permanent, so it needs UNSUBSCRIBE YES."""
+    with core.subscribers_lock:
+        known = bool(core.subscribers.get(sender))
+    if not known:
+        core.reload_subscribers(force=True)  # an admin-panel add can lag the cache by up to 30 s
+        with core.subscribers_lock:
+            known = bool(core.subscribers.get(sender))
+    if not known:
+        return "You are not subscribed."
+    if str(args or "").strip().lower() not in UNSUBSCRIBE_CONFIRM_WORDS:
+        return ("This deletes your name, phones, address and tags and stops all messages. "
+                "To confirm send: unsubscribe yes. To stop only some, use alerts/weather/forecasts off.")
     core.update_subscriber(sender, lambda current: None)
-    return None
+    return "Unsubscribed and your details deleted. Send subscribe to join again."
 
 
 def _cmd_set_name(sender: str, args: str):
-    if not args:
-        return "Invalid format. Use: name/YourName"
-    user_name = args.strip().split()[0]
+    user_name = " ".join("".join(ch for ch in str(args or "") if ch.isprintable()).split())[:NAME_MAX_CHARS].strip()
+    if not user_name:
+        return "Invalid format. Use: name/Your Name"
     _set_subscriber_fields(sender, name=user_name)
-    return None
+    return f"Name set: {user_name}"
 
 
 def _cmd_set_phone(sender: str, args: str):
@@ -347,7 +363,7 @@ def _cmd_toggle_service(sender: str, args: str):
         return data
 
     core.update_subscriber(sender, mutate)
-    return None
+    return f"{service.capitalize()} {status}."
 
 
 def _cmd_get_status(sender: str, args: str):
@@ -419,9 +435,12 @@ def _cmd_send_email(sender: str, args: str):
     logging.info(f"Queueing email from {sender} to {recipient}")
     task = {"recipient": recipient, "subject": subject, "body": body, "sender_node": sender}
     queue_email_task(task)
+    from .health import internet_state
+
+    later = " It goes out when the internet is back." if internet_state() == "down" else ""
     if truncated:
-        return f"Message truncated to {settings.MAX_EMAIL_BODY_LEN} characters."
-    return None
+        return f"Email queued (cut to {settings.MAX_EMAIL_BODY_LEN} characters).{later}"
+    return f"Email queued.{later}"
 
 
 def _cmd_tagsend(sender: str, args: str):
@@ -518,7 +537,17 @@ def _cmd_tagsend(sender: str, args: str):
         )
     if locked_temp_tags:
         return f"Message sent. Skipped locked temporary group(s): {', '.join(sorted(locked_temp_tags))}."
-    return None
+    if _in_group_mode(sender, target_tags):
+        return None  # group-mode chat (tagin): a confirmation after every line would double the airtime
+    return f"Sent to {len(recipient_ids)} {'person' if len(recipient_ids) == 1 else 'people'}."
+
+
+def _in_group_mode(sender: str, target_tags) -> bool:
+    try:
+        channel = (gb_db.get_node_status(sender) or {}).get("active_tag_channel")
+    except Exception:
+        return False
+    return bool(channel) and [str(t).upper() for t in target_tags] == [str(channel).upper()]
 
 
 # One-message help for slow modem presets (LONG_SLOW etc.), where every extra packet costs
@@ -548,7 +577,7 @@ def _cmd_help(sender: str, args: str) -> dict[str, Any]:
         "?",
         "hello|hi",
         "subscribe",
-        "unsubscribe",
+        "unsubscribe yes (deletes you)",
         "status",
         "gateway (gateway status)",
         "wx",
@@ -814,6 +843,25 @@ COMMAND_HANDLERS: dict[str, Callable[[str, str], Any]] = {
 }
 
 
+def _hint_sos_menu_number(sender: str, command_word: str) -> bool:
+    """A bare number in answer to the multi-SOS menu: say how to answer (the only reply to a
+    word that is not a command). Only while that menu is open and an SOS is still active."""
+    number = command_word.lstrip("#")
+    if not number.isdigit():
+        return False
+    with core.user_interaction_state_lock:
+        if core.user_interaction_state.get(sender) != "awaiting_sos_choice":
+            return False
+    try:
+        if not gb_db.count_active_sos_logs():
+            return False
+    except Exception:
+        return False
+    send_meshtastic_message(f"{core.PREFIX_BOT_RESPONSE} To answer an SOS send ACK {number} or RESPONDING {number}.",
+                            destinationId=sender, wantAck=True, priority=True)
+    return True
+
+
 def handle_meshtastic_command(sender: str, command_text: str) -> None:
     command_word, args = parse_command_text(command_text)
     stock_match = STOCK_COMMAND_PATTERN.match(command_text)
@@ -824,6 +872,9 @@ def handle_meshtastic_command(sender: str, command_text: str) -> None:
     if command_word in ["alerts", "weather", "forecasts"]:
         args = f"{command_word} {args}".strip()
     handler = COMMAND_HANDLERS.get(command_word)
+    if not handler:
+        _hint_sos_menu_number(sender, command_word)  # every other unknown word: no reply
+        return
     if handler:
         logging.info(f"Processing command '{command_word}' with args '{args}' for sender {sender}")
         result = handler(sender, args)

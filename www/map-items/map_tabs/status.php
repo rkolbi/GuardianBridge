@@ -213,25 +213,25 @@ text-lg">●</span> Weather Fetcher Cron (Last run: ' . get_file_age_string($wea
                     </div>
                 </div>
 
-                <!-- Same two columns as above: metrics under Weather & Alerts, queues under Readiness. -->
-                <div class="mt-6 mb-6 grid grid-cols-1 lg:grid-cols-2 gap-6">
-                <div class="card p-6" id="metrics-card">
-                    <h2 class="text-2xl font-bold text-slate-100 mb-4">System Metrics</h2>
-                    <div class="space-y-2 text-slate-300" id="metrics-card-body">
+                <!-- One card: dispatcher figures (live, from the dashboard feed) beside what is waiting (live card). -->
+                <div class="card p-6 mt-6 mb-6" id="metrics-card">
+                    <h2 class="text-2xl font-bold text-slate-100 mb-4">Metrics &amp; Queues</h2>
+                    <div class="grid grid-cols-1 lg:grid-cols-2 gap-x-10 gap-y-6">
+                    <div class="text-slate-300" id="metrics-card-body">
+                        <h3 class="gb-subhead">Gateway</h3>
                         <div id="metrics-body">
                             <p class="text-slate-500">Loading metrics...</p>
                         </div>
                     </div>
-                </div>
                 <div data-gb-live="queues" style="display: contents">
-                <div class="card p-6" id="queue-status-card">
-                    <h2 class="text-2xl font-bold text-slate-100 mb-4">Waiting Queues</h2>
+                <div id="queue-status-card">
+                    <h3 class="gb-subhead">Waiting</h3>
                     <div id="queue-status-card-body">
-                        <div class="text-slate-300 space-y-2">
-                            <div>Scheduled broadcasts saved: <span class="font-semibold"><?= htmlspecialchars((string)$db_counts['dispatcher_jobs']) ?></span></div>
-                            <div>Emails waiting to be sent: <span class="font-semibold"><?= htmlspecialchars((string)$db_counts['outgoing_emails']) ?></span></div>
-                            <div>Direct messages waiting for the radio to be heard (retry): <span class="font-semibold"><?= htmlspecialchars((string)$db_counts['failed_dm_queue']) ?></span></div>
-                        </div>
+                        <dl class="gb-kv">
+                            <dt>Scheduled broadcasts saved</dt><dd><?= htmlspecialchars((string)$db_counts['dispatcher_jobs']) ?></dd>
+                            <dt>Emails waiting to be sent</dt><dd><?= htmlspecialchars((string)$db_counts['outgoing_emails']) ?></dd>
+                            <dt>Direct messages waiting to retry</dt><dd><?= htmlspecialchars((string)$db_counts['failed_dm_queue']) ?></dd>
+                        </dl>
 
                         <?php if (!empty($dispatcher_jobs)): ?>
                             <div class="mt-4">
@@ -285,6 +285,7 @@ text-lg">●</span> Weather Fetcher Cron (Last run: ' . get_file_age_string($wea
                     </div>
                 </div>
                 </div>
+                    </div>
                 </div>
             </div>
 

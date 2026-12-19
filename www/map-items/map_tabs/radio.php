@@ -93,7 +93,7 @@
                                         <tr class="align-top border-t border-slate-700">
                                             <td class="pr-3"><?= htmlspecialchars($gb_s['callsign']) ?></td>
                                             <td class="pr-3"><?= htmlspecialchars($gb_s['site'] . ', ' . $gb_s['state']) ?></td>
-                                            <td class="pr-3"><?= htmlspecialchars(gb_nwr_channel_label($gb_s['freq'])) ?> <button type="button" class="text-blue-300 underline" onclick="gbNoaaUse('<?= htmlspecialchars($gb_s['freq']) ?>')">use</button></td>
+                                            <td class="pr-3"><?= htmlspecialchars(gb_nwr_channel_label($gb_s['freq'])) ?> <button type="button" class="btn btn-secondary btn-sm ml-1" onclick="gbNoaaUse('<?= htmlspecialchars($gb_s['freq']) ?>')">use</button></td>
                                             <td class="pr-3"><?= intval(round($gb_near['miles'])) ?> mi <?= htmlspecialchars($gb_near['dir']) ?></td>
                                             <td class="pr-3"><?= $gb_s['power_w'] !== null ? intval($gb_s['power_w']) . ' W' : '' ?></td>
                                             <td class="pr-3 <?= ['ok' => 'text-green-300', 'warn' => 'text-amber-300', 'bad' => 'text-red-300'][gb_nwr_status_class($gb_s['status'])] ?>"><?= htmlspecialchars(ucwords(strtolower($gb_s['status']))) ?></td>

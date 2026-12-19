@@ -40,6 +40,7 @@ Yes/no settings accept `True`/`False`, `1`/`0` or `yes`/`no`. Times are 24-hour 
 | `COMMAND_RECEIPT_TTL_HOURS` | 72 | | How long a handled command is remembered, so a repeated copy from the mesh is not acted on twice. |
 | `RADIO_MAX_CONSECUTIVE_SEND_FAILURES` | 5 | | Send errors in a row before the dispatcher restarts itself to reconnect the radio. |
 | `RADIO_SILENT_PROBE_HOURS` | 2 | | If no other radio has been heard for this long, the gateway pings up to 2 subscribers' radios. If none answers within 10 minutes, admins are told the radio may not be receiving. 0 turns the check off. |
+| `RADIO_REBOOT_AFTER_BOOT` | 1 | | Reboot the gateway radio once when the dispatcher first starts after the computer boots (within 30 minutes of boot). After a power cut the USB radio cold-starts with the computer, and other radios' delivery confirmations were seen failing until it was rebooted. Adds about 30 s to startup. 0 turns it off. |
 | `TEMP_GROUP_TTL_DAYS` | 14 | MAP | Temporary groups (`tagin`) with no activity for this long are removed. |
 
 ### Command queue tuning

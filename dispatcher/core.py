@@ -435,6 +435,34 @@ def log_channel_message(sender_id, text, is_dm=False):
         logging.debug(f"Logged message from {sender_id} (DM: {is_dm})")
 
 
+def _node_role_name(node):
+    """The node's device role as the radio library reports it (node["user"]["role"]).
+
+    The library gives the enum name ("ROUTER"); a node on the default role sends none, so
+    it is CLIENT. A number (older libraries) is converted.
+    """
+    role = ((node or {}).get("user") or {}).get("role")
+    if role is None or role == "":
+        return "CLIENT"
+    if isinstance(role, int):
+        try:
+            return config_pb2.Config.DeviceConfig.Role.Name(role)
+        except ValueError:
+            return "UNKNOWN"
+    return str(role)
+
+
+def _node_position(node):
+    """(lat, lon) from the radio library's node entry (node["position"]), or (None, None)."""
+    position = (node or {}).get("position") or {}
+    lat, lon = position.get("latitude"), position.get("longitude")
+    if not isinstance(lat, (int, float)) or not isinstance(lon, (int, float)):
+        return None, None
+    if lat == 0 and lon == 0:
+        return None, None  # "no fix" on some firmware
+    return lat, lon
+
+
 def update_node_statuses(now=None):
     if not iface:
         return
@@ -442,7 +470,9 @@ def update_node_statuses(now=None):
     with node_statuses_lock:
         existing_statuses = gb_db.load_node_statuses_dict() or {}
 
-        known_node_ids = set(iface.nodes.keys())
+        # A copy: the radio's reader thread adds nodes to this dict while we work.
+        radio_nodes = dict(iface.nodes or {})
+        known_node_ids = set(radio_nodes)
         with node_last_heard_cache_lock:
             known_node_ids.update(set(node_last_heard_cache.keys()))
 
@@ -451,7 +481,7 @@ def update_node_statuses(now=None):
             if node_id == gateway_node_id:
                 continue
 
-            node = iface.nodes.get(node_id)
+            node = radio_nodes.get(node_id)
 
             existing_node_data = existing_statuses.get(node_id, {})
             current_sos_status = existing_node_data.get("sos")
@@ -460,9 +490,9 @@ def update_node_statuses(now=None):
             last_known_lon = existing_node_data.get("longitude")
 
             if node:
-                role_name = config_pb2.Config.DeviceConfig.Role.Name(node.get("role", 0))
+                role_name = _node_role_name(node)
                 snr, hops_away, lib_last_heard = node.get("snr"), node.get("hopsAway"), node.get("lastHeard")
-                lat, lon = node.get("latitude"), node.get("longitude")
+                lat, lon = _node_position(node)
             else:
                 role_name, snr, hops_away, lib_last_heard, lat, lon = "UNKNOWN", None, None, None, None, None
 
@@ -488,10 +518,10 @@ def update_node_statuses(now=None):
                 node_status["active_tag_channel"] = current_active_tag
             desired_statuses[node_id] = node_status
 
-        if gateway_node_id and gateway_node_id in iface.nodes:
-            my_node = iface.nodes[gateway_node_id]
-            my_role_int = my_node.get("role", 0)
-            my_role_name = config_pb2.Config.DeviceConfig.Role.Name(my_role_int)
+        if gateway_node_id and gateway_node_id in radio_nodes:
+            my_node = radio_nodes[gateway_node_id]
+            my_role_name = _node_role_name(my_node)
+            my_lat, my_lon = _node_position(my_node)
             existing_gateway = existing_statuses.get(gateway_node_id, {})
             # The gateway never hears itself, so the radio's record of it goes stale: while the
             # radio is connected, it counts as heard now. Refreshed every 5 minutes, not on every
@@ -504,8 +534,8 @@ def update_node_statuses(now=None):
                 "lastHeard": gateway_last_heard,
                 "snr": "N/A",
                 "hopsAway": 0,
-                "latitude": my_node.get("latitude"),
-                "longitude": my_node.get("longitude"),
+                "latitude": my_lat if my_lat is not None else existing_gateway.get("latitude"),
+                "longitude": my_lon if my_lon is not None else existing_gateway.get("longitude"),
             }
 
         desired_ids = set(desired_statuses.keys())
@@ -1201,6 +1231,29 @@ def main():
         record_runtime_error("startup:meshtastic_connect", str(e))
         update_dispatcher_status()
         exit(1)
+
+    try:
+        from .radio import reboot_after_server_boot
+
+        rebooting = reboot_after_server_boot()
+    except Exception as e:
+        logging.error(f"Could not reboot the radio after server start: {e}", exc_info=True)
+        rebooting = False
+    if rebooting:
+        # Nothing has been sent yet; queued messages stay in the journal for the next start.
+        try:
+            from .health import record_exit_reason
+
+            record_exit_reason("Radio rebooted once after the server started")
+        except Exception:
+            pass
+        time.sleep(8)
+        try:
+            iface.close()
+        except Exception:
+            pass
+        logging.shutdown()
+        os._exit(3)  # systemd starts the dispatcher again (Restart=always)
 
     pub.subscribe(on_meshtastic_message, "meshtastic.receive")
     pub.subscribe(on_connection_lost, "meshtastic.connection.lost")

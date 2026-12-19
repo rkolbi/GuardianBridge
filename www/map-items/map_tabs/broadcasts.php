@@ -63,13 +63,13 @@
                     </table>
                 </div>
                 </div>
-                <div class="mt-8 pt-6 border-t border-slate-700/50">
-                    <h3 class="text-xl font-bold mb-4 text-slate-100">Add New Broadcast</h3>
-                    <form method="POST" class="card p-6 flex flex-wrap items-end gap-4">
+                <div class="card p-6 mt-8" id="add-broadcast-card">
+                    <h2 class="text-2xl font-bold mb-4 text-slate-100">Add New Broadcast</h2>
+                    <form method="POST" class="gb-add-form gb-add-form-1">
                         <input type="hidden" name="action" value="add_broadcast_job">
                         <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token) ?>">
-                        <div class="flex-grow">
-                            <label for="new_broadcast_name">New Broadcast Name</label>
+                        <div>
+                            <label for="new_broadcast_name">Broadcast name</label>
                             <input type="text" id="new_broadcast_name" name="new_broadcast_name" placeholder="E.g., Daily Weather Summary" required>
                         </div>
                         <div>

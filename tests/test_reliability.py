@@ -136,8 +136,11 @@ class ReliabilityTests(unittest.TestCase):
         commands._cmd_subscribe("!dddd0004", "")
         commands._cmd_toggle_service("!dddd0004", "alerts off")
         self.assertFalse(gb_db.load_subscribers_dict()["!dddd0004"]["alerts"])
-        commands._cmd_unsubscribe("!dddd0004", "")
+        self.assertIn("unsubscribe yes", commands._cmd_unsubscribe("!dddd0004", ""))
+        self.assertIn("!dddd0004", gb_db.load_subscribers_dict())  # not deleted without YES
+        self.assertIn("Unsubscribed", commands._cmd_unsubscribe("!dddd0004", "yes"))
         self.assertNotIn("!dddd0004", gb_db.load_subscribers_dict())
+        self.assertEqual(commands._cmd_unsubscribe("!dddd0004", "yes"), "You are not subscribed.")
 
     # --- radio -----------------------------------------------------------
     def test_radio_health_check(self):

@@ -30,8 +30,8 @@
                 </div>
 
                 <div data-gb-live="email-queue" style="display: contents">
-                <div class="card">
-                    <div class="card-title">Outgoing Email Queue (<?= intval($outgoing_email_count) ?>)</div>
+                <details class="card gb-qcard"<?= intval($outgoing_email_count) > 0 ? ' open' : '' ?>>
+                    <summary class="card-title"><span>Emails waiting to be sent</span><span class="gb-count<?= intval($outgoing_email_count) > 0 ? ' gb-count-on' : '' ?>"><?= intval($outgoing_email_count) ?></span></summary>
                     <?php if (!empty($outgoing_emails)): ?>
                         <?php if (count($outgoing_emails) >= $queue_preview_limit): ?>
                             <div class="status-muted">Showing latest <?= count($outgoing_emails) ?> entries for fast page load.</div>
@@ -52,12 +52,12 @@
                     <?php else: ?>
                         <div class="status-muted">The outgoing email queue is empty.</div>
                     <?php endif; ?>
-                </div>
+                </details>
                 </div>
 
                 <div data-gb-live="email-quarantine" style="display: contents">
-                <div class="card">
-                    <div class="card-title">Outgoing Email Quarantine (<?= intval($outgoing_quarantine_count) ?>)</div>
+                <details class="card gb-qcard"<?= intval($outgoing_quarantine_count) > 0 ? ' open' : '' ?>>
+                    <summary class="card-title"><span>Emails that could not be sent</span><span class="gb-count<?= intval($outgoing_quarantine_count) > 0 ? ' gb-count-on' : '' ?>"><?= intval($outgoing_quarantine_count) ?></span></summary>
                     <?php if (!empty($outgoing_quarantine)): ?>
                         <?php if (count($outgoing_quarantine) >= $queue_preview_limit): ?>
                             <div class="status-muted">Showing latest <?= count($outgoing_quarantine) ?> entries for fast page load.</div>
@@ -88,12 +88,12 @@
                     <?php else: ?>
                         <div class="status-muted">The quarantine is empty.</div>
                     <?php endif; ?>
-                </div>
+                </details>
                 </div>
 
                 <div data-gb-live="failed-dms" style="display: contents">
-                <div class="card">
-                    <div class="card-title">Queued Direct Messages (<?= intval($failed_dm_count) ?>)</div>
+                <details class="card gb-qcard"<?= intval($failed_dm_count) > 0 ? ' open' : '' ?>>
+                    <summary class="card-title"><span>Direct messages waiting to retry</span><span class="gb-count<?= intval($failed_dm_count) > 0 ? ' gb-count-on' : '' ?>"><?= intval($failed_dm_count) ?></span></summary>
                     <?php if (!empty($failed_dms)): ?>
                         <?php if (count($failed_dms) >= $queue_preview_limit): ?>
                             <div class="status-muted">Showing latest <?= count($failed_dms) ?> entries for fast page load.</div>
@@ -110,12 +110,12 @@
                     <?php else: ?>
                         <div class="status-muted">The direct message queue is empty.</div>
                     <?php endif; ?>
-                </div>
+                </details>
                 </div>
 
                 <div data-gb-live="dead-letters" style="display: contents">
-                <div class="card">
-                    <div class="card-title">Command Dead-Letter Queue (<?= intval($command_dead_letter_count) ?>)</div>
+                <details class="card gb-qcard"<?= intval($command_dead_letter_count) > 0 ? ' open' : '' ?>>
+                    <summary class="card-title"><span>Failed commands (dead letters)</span><span class="gb-count<?= intval($command_dead_letter_count) > 0 ? ' gb-count-on' : '' ?>"><?= intval($command_dead_letter_count) ?></span></summary>
                     <?php if (!empty($command_dead_letters)): ?>
                         <?php if (count($command_dead_letters) >= $dead_letter_preview_limit): ?>
                             <div class="status-muted">Showing latest <?= count($command_dead_letters) ?> entries for fast page load.</div>
@@ -171,7 +171,7 @@
                     <?php else: ?>
                         <div class="status-muted">No dead-letter command rows.</div>
                     <?php endif; ?>
-                </div>
+                </details>
                 </div>
 
                 <div class="card">

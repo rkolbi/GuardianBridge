@@ -60,8 +60,8 @@ Every command below is sent as a **direct message to the gateway node** (in the 
 
 * Upper or lower case does not matter: `SOS`, `sos` and `Sos` are the same.
 * For numbered SOS replies use a space, as in `ACK 42`. Many other command words can be followed by `/`, `,` or a space: `name/Alice`, `name,Alice` and `name Alice` all work. Commands with several parts use `/` or `,` between the parts (`phone/1/555-0101` or `phone,1,555-0101`). Spaces after a separator are fine.
-* Replies from the gateway start with the bot prefix. Commands that only change a setting (`name`, `unsubscribe`, `alerts`/`weather`/`forecasts on|off`, a sent `email` or `tagsend`) **give no reply when they work**: send `status` to check. A reply only comes if something was wrong.
-* A message that is not a command gets no reply, unless you are in group mode (`tagin`) or stock mode (`stock`); see below.
+* Replies from the gateway start with the bot prefix. Every command answers, so you know it arrived (words that are not commands get no reply): settings confirm what was set ("Name set: Alice Smith", "Alerts off."), `email` says it is queued and `tagsend` how many people it went to. The one exception is group mode (`tagin`), where your ordinary messages go to the group without a confirmation each time.
+* A message that is not a command gets no reply (a typo or ordinary chat is not answered), unless you are in group mode (`tagin`) or stock mode (`stock`); see below. One exception: a bare number (`2`) in answer to the multiple-SOS list gets "To answer an SOS send ACK 2 or RESPONDING 2."
 * Send one command at a time: a second command within 1 second, or more than 8 in 30 seconds, is ignored (`COMMAND_COOLDOWN_SECONDS`, `COMMAND_BURST_LIMIT`, `COMMAND_BURST_WINDOW_SECONDS`). **SOS, CLEAR, ACK, RESPONDING and OK/Y/YES are never limited.**
 * *Admin only* means the sender must have the `ADMIN` tag (MAP > Users). Anyone else gets "Access Denied."
 * Times below are defaults. Check the deployed settings before assuming local intervals.
@@ -121,11 +121,11 @@ GuardianBridge checks queued mesh alerts and welfare prompts against their origi
 | Command | Example | What it does and how to use it |
 | :--- | :--- | :--- |
 | `subscribe` | `subscribe` | Registers you with the gateway, with weather alerts, current weather and daily forecasts turned on. The reply asks for your name, phone and address. Setting your name, phone or address also registers you. |
-| `name/<name>` | `name/Alice` | Your name as responders and the panels see it. **One word only**: only the first word is kept (`name/Alice Smith` saves "Alice"); MAP > Users can hold a full name. No reply. |
+| `name/<name>` | `name/Alice` | Your name as responders and the panels see it. A full name works (`name/Alice Smith`), up to 40 characters. Reply: "Name set: Alice Smith". |
 | `phone/<1 or 2>/<number>` | `phone/1/555-0101` or `phone/2/555-0199` | Sets phone 1 or phone 2 (responders call these). Reply: "Phone 1 set successfully." |
 | `address/<street>, <city>, <ST ZIP>` | `address/123 Main St, Anytown, LA 70001` | Your home address, so responders can find you. The four parts can also be separated with `\|`: `address/123 Main St\|Anytown\|LA\|70001`. Reply: "Address set." |
 | `status` | `status` | Shows your name, whether alerts, weather and forecasts are on, and your tags (for example `SOSM` if you are a medical responder). |
-| `unsubscribe` | `unsubscribe` | **Removes you from the gateway entirely**: your name, phones, address, tags and settings are deleted and you get no more messages. To stop only some messages, use `alerts off`, `weather off` or `forecasts off` instead. No reply. |
+| `unsubscribe yes` | `unsubscribe yes` | **Removes you from the gateway entirely**: your name, phones, address, tags and settings are deleted and you get no more messages. `unsubscribe` alone only explains this and asks you to send `unsubscribe yes`; nothing is deleted. To stop only some messages, use `alerts off`, `weather off` or `forecasts off` instead. Reply: "Unsubscribed...". |
 
 ##### Weather and information
 
@@ -136,17 +136,17 @@ GuardianBridge checks queued mesh alerts and welfare prompts against their origi
 | `gateway` or `gw` | `gateway` | Is the gateway working? Radio OK or problem, internet up or down, NOAA weather radio receiver (on, off, no dongle, or "hears no station (antenna?)"), number of weather alerts and active SOS, and the first two alert headlines. If the internet is down it adds that email is queued and SOS and mesh messages still work. |
 | `help` or `?` | `?` | Use `?` for the command list. Bare `HELP` can raise an SOS during a welfare check. On slow radio presets (LONG_SLOW and similar) a one-message summary to save airtime. |
 | `? more` | `? more` (also `? all`, `? full`) | The full command list on any preset. |
-| `alerts on` / `alerts off` | `alerts off` | Severe weather alerts (from NWS and, without internet, from the NOAA weather radio receiver). Needs `subscribe` first. No reply. |
+| `alerts on` / `alerts off` | `alerts off` | Severe weather alerts (from NWS and, without internet, from the NOAA weather radio receiver). Needs `subscribe` first. Reply: "Alerts off." |
 | `suppress` | `suppress` | Stops the **repeats** of the weather alerts in effect now, for you only. New alerts still come, and you get one message when a suppressed alert ends. |
 | `unsuppress` | `unsuppress` | Turns those repeats back on. |
-| `weather on` / `weather off` | `weather off` | The regular current-weather messages. Needs `subscribe` first. No reply. |
-| `forecasts on` / `forecasts off` | `forecasts on` | The scheduled daily forecasts. Needs `subscribe` first. No reply. |
+| `weather on` / `weather off` | `weather off` | The regular current-weather messages. Needs `subscribe` first. Reply: "Weather off." |
+| `forecasts on` / `forecasts off` | `forecasts on` | The scheduled daily forecasts. Needs `subscribe` first. Reply: "Forecasts on." |
 
 ##### Groups
 
 | Command | Example | What it does and how to use it |
 | :--- | :--- | :--- |
-| `tagsend/<groups>/<message>` | `tagsend/CERT MEDICAL/Meeting at 1800` | Sends a message to everyone in one or more groups (several group names separated by spaces). They receive "[CERT, MEDICAL] YourName" and the message. Permanent groups (tags set in MAP > Users) need the **Node Tag Send** permission; temporary groups (see `tagin`) are open to their members. No reply when sent. |
+| `tagsend/<groups>/<message>` | `tagsend/CERT MEDICAL/Meeting at 1800` | Sends a message to everyone in one or more groups (several group names separated by spaces). They receive "[CERT, MEDICAL] YourName" and the message. Permanent groups (tags set in MAP > Users) need the **Node Tag Send** permission; temporary groups (see `tagin`) are open to their members. Reply: "Sent to 3 people." (no reply for messages sent in group mode). |
 | `tagin/<group>` | `tagin/TEAMUP` | **Group mode:** from now on every ordinary message you send to the gateway goes to that group, until `tagout`. Commands still work as usual. For a permanent tag (or a name starting with SOS) you must have that tag. Any other name creates or joins a **temporary group**: 2 to 32 letters, digits, `_` or `-`; it is deleted after 14 days with no messages. |
 | `tagout` | `tagout` | Leaves group mode (and the temporary group); your messages are normal again. |
 | `tagshut/<group>` | `tagshut/TEAMUP` | *Admin only.* Locks a temporary group: nobody can join or send to it until it is reopened. |
@@ -157,7 +157,7 @@ GuardianBridge checks queued mesh alerts and welfare prompts against their origi
 
 | Command | Example | What it does and how to use it |
 | :--- | :--- | :--- |
-| `email/<to>/<subject>/<message>` | `email/friend@example.com/Status/We are safe at the shelter` | Sends an email from the gateway. Needs the **Email Send** permission (MAP > Users). The email says it came from you and how to reply; replies come back to your radio. Without internet it waits in the queue and goes when the internet returns. Very long messages are shortened (`MAX_EMAIL_BODY_LEN`; you are told). No reply when queued. |
+| `email/<to>/<subject>/<message>` | `email/friend@example.com/Status/We are safe at the shelter` | Sends an email from the gateway. Needs the **Email Send** permission (MAP > Users). The email says it came from you and how to reply; replies come back to your radio. Without internet it waits in the queue and goes when the internet returns. Very long messages are shortened (`MAX_EMAIL_BODY_LEN`; you are told). Reply: "Email queued.", adding that it goes out when the internet is back if it is down. |
 | `block/<address>` | `block/spam@example.com` | *Admin only.* Emails from this address are no longer passed to the mesh. `block` alone lists the blocked addresses. |
 | `unblock/<address>` | `unblock/spam@example.com` | *Admin only.* Takes an address off the block list. |
 

@@ -210,22 +210,25 @@
                     const metrics = data.metrics || {};
                     const mv = (v) => (v === undefined || v === null || v === '') ? '—' : v;  // no data is not 0
                     const mb = (v) => (typeof v === 'number') ? formatBytes(v) : '—';
-                    const ageSeconds = (typeof metrics.dispatcher_state_age_seconds === 'number')
-                        ? `${metrics.dispatcher_state_age_seconds}s`
-                        : 'N/A';
+                    const secs = (v) => {
+                        if (typeof v !== 'number') return '—';
+                        if (v < 90) return `${Math.round(v)} s`;
+                        if (v < 5400) return `${Math.round(v / 60)} min`;
+                        return `${Math.round(v / 3600)} h`;
+                    };
+                    const row = (label, value) => `<dt>${label}</dt><dd>${value}</dd>`;
                     metricsContainer.classList.toggle('opacity-60', !!data.metrics_stale);
                     metricsContainer.innerHTML = `${data.metrics_stale ? '<p class="text-xs text-amber-300 mb-1">Last known values: the dispatcher is not running.</p>' : ''}
-                        <p>DB Size: <span class="font-medium text-slate-100">${mb(metrics.db_total_bytes)}</span></p>
-                        <p>WAL/SHM: <span class="font-medium text-slate-100">${mb(metrics.db_wal_bytes)} / ${mb(metrics.db_shm_bytes)}</span></p>
-                        <p>Outgoing Email Queue: <span class="font-medium text-slate-100">${mv(metrics.outgoing_email_queue)}</span></p>
-                        <p>Failed DM Queue: <span class="font-medium text-slate-100">${mv(metrics.failed_dm_queue)}</span></p>
-                        <p>Command Backlog: <span class="font-medium text-slate-100">${mv(metrics.command_backlog_count)}</span></p>
-                        <p>Oldest Command Age: <span class="font-medium text-slate-100">${typeof metrics.command_oldest_age_seconds === 'number' ? `${metrics.command_oldest_age_seconds}s` : 'N/A'}</span></p>
-                        <p>Dead Letters: <span class="font-medium text-slate-100">${mv(metrics.command_dead_letter_count)}</span></p>
-                        <p>Queue Depths (send/cmd): <span class="font-medium text-slate-100">${mv(metrics.send_queue_depth)} / ${mv(metrics.command_queue_depth)}</span></p>
-                        <p>Subscribers: <span class="font-medium text-slate-100">${mv(metrics.subscribers_count)}</span></p>
-                        <p>Active SOS: <span class="font-medium text-slate-100">${mv(metrics.active_sos_count)}</span></p>
-                        <p>Dispatcher State Age: <span class="font-medium text-slate-100">${ageSeconds}</span></p>
+                        <dl class="gb-kv">
+                        ${row('Subscribers', mv(metrics.subscribers_count))}
+                        ${row('Active SOS', mv(metrics.active_sos_count))}
+                        ${row('Commands waiting', mv(metrics.command_backlog_count))}
+                        ${row('Oldest waiting command', secs(metrics.command_oldest_age_seconds))}
+                        ${row('Failed commands', mv(metrics.command_dead_letter_count))}
+                        ${row('Radio send / command queue', `${mv(metrics.send_queue_depth)} / ${mv(metrics.command_queue_depth)}`)}
+                        ${row('Database size', `${mb(metrics.db_total_bytes)} <span class="text-slate-500 text-xs">(log ${mb(metrics.db_wal_bytes)})</span>`)}
+                        ${row('Dispatcher figures from', secs(metrics.dispatcher_state_age_seconds) === '—' ? '—' : secs(metrics.dispatcher_state_age_seconds) + ' ago')}
+                        </dl>
                     `;
                 }
 
@@ -275,12 +278,12 @@
                             nodeIdInput.value = data.active_sos_node_id;
                             clearButton.disabled = false;
                             clearButton.classList.remove('btn-secondary');
-                            clearButton.classList.add('btn-green');
+                            clearButton.classList.add('btn-red');
                             clearButton.title = 'Triggers the full stand-down protocol for this SOS.';
                         } else {
                             nodeIdInput.value = '';
                             clearButton.disabled = true;
-                            clearButton.classList.remove('btn-green');
+                            clearButton.classList.remove('btn-red');
                             clearButton.classList.add('btn-secondary');
                             clearButton.title = 'No active SOS detected.';
                         }
@@ -2497,9 +2500,9 @@
                 const fullName = String(row?.full_name || '');
                 const phone1 = String(row?.phone_1 || '');
                 const assignedRole = String(row?.assigned_role || '');
-                const reportedRole = String(row?.reported_role || 'Unknown');
-                const roleClass = reportedRole === 'Unknown'
-                    ? 'text-slate-500'
+                const reportedRole = String(row?.reported_role || 'Not reported');
+                const roleClass = !row?.reported_role
+                    ? 'text-slate-300 italic'
                     : (row?.reported_role_matches ? 'text-green-400' : 'text-yellow-400');
                 const tags = Array.isArray(row?.tags) ? row.tags.filter(Boolean) : [];
                 const tagsHtml = tags.length

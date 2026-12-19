@@ -106,12 +106,12 @@
                             nodeIdInput.value = data.active_sos_node_id;
                             clearButton.disabled = false;
                             clearButton.classList.remove('btn-secondary');
-                            clearButton.classList.add('btn-green');
+                            clearButton.classList.add('btn-red');
                             clearButton.title = 'Triggers the full stand-down protocol for this SOS.';
                         } else {
                             nodeIdInput.value = '';
                             clearButton.disabled = true;
-                            clearButton.classList.remove('btn-green');
+                            clearButton.classList.remove('btn-red');
                             clearButton.classList.add('btn-secondary');
                             clearButton.title = 'No active SOS detected.';
                         }

@@ -966,9 +966,38 @@ class PanelRenderTests(unittest.TestCase):
         self.assertIn('id="queue-status-card"', status)
         self.assertNotIn('id="metrics-card"', settings)
         self.assertNotIn("DB `", html)
-        self.assertIn("Emails waiting to be sent:", status)
+        self.assertIn("<dt>Emails waiting to be sent</dt>", status)
         self.assertIn("You have unsaved settings changes", html)
         self.assertIn("#readiness-card p.flex", html)
+
+    def test_ui_polish_layouts(self):
+        html = self.page("map.php")
+        status = html[html.index('id="status-content"'):html.index('id="nodes-content"')]
+        # Metrics and queues share one card
+        card = status[status.index('id="metrics-card"'):]
+        self.assertLess(card.index('id="metrics-body"'), card.index('id="queue-status-card"'))
+        actions = html[html.index('id="actions-content"'):]
+        actions = actions[:actions.index('id="radio-content"')] if 'id="radio-content"' in actions else actions
+        # one Queues card: four queues, each a <details> that is open only when something waits
+        queues = actions[actions.index('id="queues-card"'):actions.index("Blocked Email Senders")]
+        self.assertEqual(queues.count('<details class="gb-queue"'), 4)
+        for key in ("email-queue", "email-quarantine", "failed-dms", "dead-letters"):
+            self.assertIn(f'data-gb-live="{key}"', queues)
+        # audit export: one set of fields, two buttons
+        audit = actions[actions.index('id="audit-export-form"'):]
+        audit = audit[:audit.index("</form>")]
+        self.assertEqual(audit.count('name="audit_panel"'), 1)
+        self.assertIn('value="export_audit_log_csv"', audit)
+        self.assertIn('value="export_audit_log_json"', audit)
+        # "Add new" headings sit inside their cards
+        for card_id, heading in (("add-user-card", "Add New Subscriber"), ("add-broadcast-card", "Add New Broadcast")):
+            part = html[html.index(f'id="{card_id}"'):]
+            self.assertLess(part.index(heading), part.index("<form"))
+        # clearing an SOS is a danger action, never green
+        script = (REPO / "www" / "map-items" / "map_app.js").read_text()
+        self.assertIn("clearButton.classList.add('btn-red')", script)
+        self.assertNotIn("clearButton.classList.add('btn-green')", script)
+        self.assertNotIn("clearButton.classList.add('btn-green')", (REPO / "www" / "map-items" / "mop_app.js").read_text())
 
     def test_map_sos_tab(self):
         html = self.page("map.php")

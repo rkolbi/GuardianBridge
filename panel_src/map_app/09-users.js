@@ -107,9 +107,9 @@
                 const fullName = String(row?.full_name || '');
                 const phone1 = String(row?.phone_1 || '');
                 const assignedRole = String(row?.assigned_role || '');
-                const reportedRole = String(row?.reported_role || 'Unknown');
-                const roleClass = reportedRole === 'Unknown'
-                    ? 'text-slate-500'
+                const reportedRole = String(row?.reported_role || 'Not reported');
+                const roleClass = !row?.reported_role
+                    ? 'text-slate-300 italic'
                     : (row?.reported_role_matches ? 'text-green-400' : 'text-yellow-400');
                 const tags = Array.isArray(row?.tags) ? row.tags.filter(Boolean) : [];
                 const tagsHtml = tags.length

@@ -221,4 +221,32 @@ firmware.write_json(firmware.STATE_FILE, dict(fw_state, notified=False, settings
 out["fw_ok_when_kept"] = (radio.check_after_firmware_update(), firmware.read_json(firmware.STATE_FILE)["settings_check"])
 status = radio.build_status()
 out["fw_status_keys"] = all(k in status for k in ("firmware_staged", "firmware_update", "firmware_update_running"))
+# once per computer boot: the radio is rebooted on the first start soon after boot, never again
+assert radio.BOOT_REBOOT_FILE.startswith(tmp)
+boot_file, uptime_file = os.path.join(tmp, "boot_id"), os.path.join(tmp, "uptime")
+radio.BOOT_ID_FILE, radio.UPTIME_FILE = boot_file, uptime_file
+for path, text in ((boot_file, "boot-a\n"), (uptime_file, "95.2 180.0\n")):
+    with open(path, "w") as f:
+        f.write(text)
+reboots = lambda: [w for w in node.writes if w[0] == "reboot"]  # noqa: E731
+node.writes.clear()
+out["boot_first_start_reboots"] = radio.reboot_after_server_boot() is True and reboots() == [("reboot", 5)]
+out["boot_second_start_no_reboot"] = radio.reboot_after_server_boot() is False and len(reboots()) == 1
+with open(boot_file, "w") as f:
+    f.write("boot-b\n")
+with open(uptime_file, "w") as f:
+    f.write("7200.0 1.0\n")  # dispatcher first started 2 h after boot: the radio has been fine
+out["boot_late_start_no_reboot"] = radio.reboot_after_server_boot() is False and len(reboots()) == 1
+out["boot_late_start_recorded"] = firmware.read_json(radio.BOOT_REBOOT_FILE)["boot_id"] == "boot-b"
+with open(boot_file, "w") as f:
+    f.write("boot-c\n")
+with open(uptime_file, "w") as f:
+    f.write("60.0 1.0\n")
+settings.RADIO_REBOOT_AFTER_BOOT = 0
+out["boot_disabled_no_reboot"] = radio.reboot_after_server_boot() is False and len(reboots()) == 1
+settings.RADIO_REBOOT_AFTER_BOOT = 1
+real_write = firmware.write_json
+firmware.write_json = lambda *a, **k: (_ for _ in ()).throw(OSError("read-only"))
+out["boot_unrecordable_no_reboot"] = radio.reboot_after_server_boot() is False and len(reboots()) == 1
+firmware.write_json = real_write
 print(json.dumps(out))

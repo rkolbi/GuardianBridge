@@ -54,8 +54,9 @@
 .gbs .muted { color: #94a3b8; font-size: 12px; }
 .gbs .red { color: #fca5a5; font-weight: 600; }
 .gbs .amber { color: #fcd34d; }
-.gbs-act { background: none; border: 0; color: #93c5fd; text-decoration: underline; cursor: pointer; padding: 0 8px 0 0; font-size: 13px; }
-.gbs-act:disabled { color: #64748b; cursor: default; }
+.gbs-act { background: #3C4043; border: 1px solid transparent; color: #E3E3E3; border-radius: 6px; cursor: pointer; padding: 3px 10px; margin: 0 6px 4px 0; font-size: 13px; font-weight: 600; line-height: 1.4; }
+.gbs-act:hover { background: #525355; }
+.gbs-act:disabled { color: #8E918F; background: #2D2E30; cursor: default; }
 .gbs-empty { color: #64748b; padding: 6px 0; }
 .gbs-msg { margin: 6px 0; padding: 6px 10px; border-radius: 6px; background: rgba(34,197,94,.12); color: #86efac; }
 .gbs-msg.err { background: rgba(239,68,68,.12); color: #fca5a5; }

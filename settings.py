@@ -306,6 +306,11 @@ STOCK_RESTRICTED_WORDS = [w.strip().lower() for w in (os.getenv("STOCK_RESTRICTE
 # admins are told the radio may be deaf (antenna or radio fault). 0 disables.
 RADIO_SILENT_PROBE_HOURS = _getenv_int("RADIO_SILENT_PROBE_HOURS", 2)
 
+# Reboot the gateway radio once after the computer starts (1 = on, 0 = off). When the computer
+# is powered off and on, the USB radio cold-starts with it; afterwards other radios' delivery
+# confirmations were seen failing until the radio was rebooted. Costs about 30 s at startup.
+RADIO_REBOOT_AFTER_BOOT = _getenv_int("RADIO_REBOOT_AFTER_BOOT", 1)
+
 # Join kit for new users (written by the dispatcher, shown in MAP > Join Kit).
 JOIN_KIT_FILE = os.path.join(DATA_DIR, "join_kit.json")
 JOIN_QR_FILE = os.path.join(DATA_DIR, "join_qr.svg")

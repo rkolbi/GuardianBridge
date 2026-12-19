@@ -205,8 +205,53 @@ class PanelActionTests(CommandTestBase):
         self.assertEqual(queued, [(USER, "status")])
 
 
+
+class MemberReplyTests(CommandTestBase):
+    """Setting changes confirm, unsubscribe asks first, unknown words get no reply."""
+
+    def test_name_keeps_full_name(self):
+        self.assertIn("Name set: Una Smith", self.say(USER, "name/Una   Smith"))
+        self.assertEqual(self.gb_db.load_subscribers_dict()[USER]["name"], "Una Smith")
+        self.assertIn("Name set: " + "x" * 40, self.say(USER, "name " + "x" * 60))
+        self.assertIn("Invalid format", self.say(USER, "name/   "))
+
+    def test_unsubscribe_needs_yes(self):
+        self.assertIn("unsubscribe yes", self.say(USER, "unsubscribe"))
+        self.assertIn(USER, self.gb_db.load_subscribers_dict())
+        self.assertIn("Unsubscribed", self.say(USER, "unsubscribe yes"))
+        self.assertNotIn(USER, self.gb_db.load_subscribers_dict())
+        self.assertIn("not subscribed", self.say("!nobody01", "unsubscribe yes"))
+
+    def test_toggles_confirm(self):
+        self.assertIn("Alerts off.", self.say(USER, "alerts off"))
+        self.assertIn("Weather on.", self.say(USER, "weather on"))
+        self.assertIn("Forecasts off.", self.say(USER, "forecasts off"))
+
+    def test_tagsend_confirms_with_count(self):
+        self.core.subscribers[ADMIN]["node_tag_send"] = True
+        self.gb_db.upsert_subscriber(ADMIN, self.core.subscribers[ADMIN])
+        self.assertIn("Sent to 2 people.", self.say(ADMIN, "tagsend/CERT/Meeting at noon"))
+
+    def test_unknown_words_get_no_reply(self):
+        for text in ("he", "thanks", "2", "blah blah"):
+            self.assertEqual(self.say(USER, text), "", text)
+
+    def test_number_after_sos_menu_says_how_to_answer(self):
+        with self.core.user_interaction_state_lock:
+            self.core.user_interaction_state[USER] = "awaiting_sos_choice"
+        self._patch(self.gb_db, "count_active_sos_logs", lambda: 2)
+        self.assertIn("ACK 2 or RESPONDING 2", self.say(USER, "2"))
+        self.assertIn("ACK 3 or RESPONDING 3", self.say(USER, "#3"))
+        self.assertEqual(self.say(USER, "he"), "")  # words still get no reply
+        self._patch(self.gb_db, "count_active_sos_logs", lambda: 0)
+        self.assertEqual(self.say(USER, "2"), "")  # every SOS cleared: no reply
+        with self.core.user_interaction_state_lock:
+            self.core.user_interaction_state.pop(USER, None)
+        self._patch(self.gb_db, "count_active_sos_logs", lambda: 2)
+        self.assertEqual(self.say(OTHER, "2"), "")  # never shown the menu: no reply
+
 # Run only the tests above, not the shared base class's own tests again with these stubs.
-for _cls in (MeshCommandTests, PanelActionTests):
+for _cls in (MeshCommandTests, PanelActionTests, MemberReplyTests):
     for _name in dir(tr.DispatcherReviewTests):
         if _name.startswith("test_") and _name not in _cls.__dict__:
             setattr(_cls, _name, None)

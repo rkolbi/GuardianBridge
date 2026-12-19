@@ -81,6 +81,12 @@ class RadioTabBackendTests(unittest.TestCase):
         self.assertIn("rebooting", self.r["reboot"])
         self.assertTrue(self.r["version_compare"])
 
+    def test_radio_rebooted_once_per_computer_boot(self):
+        # Once per boot, only soon after boot, never in a loop.
+        for key in ("boot_first_start_reboots", "boot_second_start_no_reboot", "boot_late_start_no_reboot",
+                    "boot_late_start_recorded", "boot_disabled_no_reboot", "boot_unrecordable_no_reboot"):
+            self.assertTrue(self.r[key], key)
+
 
 if __name__ == "__main__":
     unittest.main()
