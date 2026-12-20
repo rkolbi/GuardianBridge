@@ -1,6 +1,6 @@
 # Deploying GuardianBridge 1.6
 
-**December 15, 2026** · [System guide](README.md) · [Operator runbook](OPERATOR_RUNBOOK.md) · [Rebuild](REBUILD.md)
+**Updated December 20, 2026** · [System guide](../README.md) · [Operator runbook](OPERATOR_RUNBOOK.md) · [Rebuild](REBUILD.md)
 
 For a running gateway, use **Upgrading an existing installation** below. Sections 1–7 describe a new Debian-style installation. The examples assume the service account `meshweather`, web group `www-data`, a reviewed source tree and a web document root of `/var/www`. Substitute the configured document root on other hosts.
 
@@ -125,6 +125,32 @@ sudo install -d -o www-data -g www-data -m 0700 /var/lib/guardianbridge /var/lib
 
 MAP loads `/opt/GuardianBridge/Docs/help_about.html` directly. Keep that file readable by the web server. Leave the site’s existing index and unrelated files in place.
 
+On a fresh Apache host, set `/var/www` as the document root, as the installer does. The default Debian site normally uses `/var/www/html` and will not serve these panel files from `/var/www`.
+
+```bash
+sudo tee /etc/apache2/sites-available/guardianbridge.conf >/dev/null <<'EOF'
+<VirtualHost *:80>
+    ServerName localhost
+    DocumentRoot /var/www
+    DirectoryIndex map.php
+    <Directory /var/www>
+        Options -Indexes +FollowSymLinks
+        AllowOverride None
+        Require all granted
+    </Directory>
+    <FilesMatch "^\.">
+        Require all denied
+    </FilesMatch>
+</VirtualHost>
+EOF
+sudo a2dissite 000-default.conf
+sudo a2ensite guardianbridge.conf
+sudo apache2ctl configtest
+sudo systemctl reload apache2
+```
+
+If this host serves other sites, keep their virtual hosts and use a distinct host name or port for GuardianBridge.
+
 ## 5. Shared storage and permissions
 
 The dispatcher and PHP need write access to the SQLite directory for WAL files. MAP saves settings by replacing `.env` in the project directory. Its web group therefore needs access to that directory. Scope permission changes to the required paths and preserve the virtual environment’s executable bits.
@@ -181,20 +207,25 @@ Review `scripts/crontab.meshweather` and merge the applicable lines into `sudo c
 
 | Default local schedule | Job |
 |---|---|
-| Every 5 minutes | Weather fetch and email processing |
+| Every 5 minutes | Weather fetch; email processing when configured |
+| The minutes in between | NWS and FEMA alert checks (the NWS file is written only when alerts change) |
 | Daily 03:30 | Copy the latest verified database, settings, radio backup and rebuild kit to the external drive |
 | Daily 04:15 | Restore backups into scratch storage and validate them |
 | Sunday 04:45 | Refresh the NOAA station list |
 
-The dispatcher creates local backups every six hours by default and retains 56. The external destination defaults to `/mnt/USB/GuardianBridge-backups` with 30-day retention. Configure `EXTERNAL_BACKUP_DIR` and verify the drive is mounted and writable by the job account. A source checkout on the drive is not a recovery set. Confirm the latest successful restore test as well as the last verified copy.
+The dispatcher creates local backups every six hours by default, subject to the retention and space limits in [Settings](SETTINGS.md#admin-notices-connectivity-and-backups). The external destination defaults to `/mnt/USB/GuardianBridge-backups` with 30-day retention. Configure `EXTERNAL_BACKUP_DIR` and verify the drive is mounted and writable by the job account. A source checkout on the drive is not a recovery set. Confirm the latest successful restore test as well as the last verified copy.
 
 ## 7a. NOAA Weather Radio Receiver (works without internet)
 
-With an RTL-SDR dongle and an antenna, GuardianBridge decodes NOAA Weather Radio SAME
+With an RTL-SDR dongle (tested with an **RTL-SDR Blog V3**) and antenna, GuardianBridge decodes NOAA Weather Radio SAME
 alerts and sends them to alert subscribers even when the internet is down. Cross-source suppression compares the event, affected areas and issue minute. Incomplete matching data can produce separate alerts.
 
 ```bash
 sudo apt install rtl-sdr multimon-ng ffmpeg   # ffmpeg: the MAP/MOP Weather radio button
+sudo install -m 0644 scripts/udev/99-guardianbridge-rtl-sdr.rules /etc/udev/rules.d/
+sudo install -m 0644 scripts/modprobe/guardianbridge-rtl-sdr.conf /etc/modprobe.d/
+sudo udevadm control --reload-rules
+sudo udevadm trigger --subsystem-match=usb --attr-match=idVendor=0bda
 # Only one program may use the dongle: retire any older decoder service first, e.g.
 #   sudo systemctl disable --now sdr-decoder.service && sudo systemctl mask sdr-decoder.service
 sudo cp /opt/GuardianBridge/scripts/systemd/guardianbridge-noaa.service /etc/systemd/system/
@@ -203,12 +234,14 @@ sudo systemctl enable --now guardianbridge-noaa.service
 journalctl -u guardianbridge-noaa.service -f
 ```
 
-The service runs fine with no dongle attached: it waits and starts listening when one is
-plugged in (the DVB-T kernel driver `dvb_usb_rtl28xxu` must be blacklisted). Settings in
-MAP > Radio, last card "NOAA Weather Radio receiver (RTL-SDR)" (own Save NOAA Settings button):
+The service waits when no dongle is attached and starts listening when one is plugged in.
+The DVB-T kernel driver `dvb_usb_rtl28xxu` must be blacklisted. If it already holds the dongle,
+unload it or reboot after installing the modprobe rule. Confirm reception in the NOAA receiver
+card and the service log. Configure the receiver in MAP > Radio, last card "NOAA Weather Radio
+receiver (RTL-SDR)" (its own Save NOAA Settings button):
 - NOAA Station **Auto / Manual** (`NOAA_FREQUENCY_MODE`): Auto scans and uses the strongest
-  station; Manual always uses `NOAA_FREQUENCY_MHZ`, which must be one of the 7 NOAA channels
-  (162.400 to 162.550 in 25 kHz steps). Choose Manual with your county's assigned transmitter
+  station; Manual uses `NOAA_FREQUENCY_MHZ`, based on one of the 7 NOAA channels
+  (162.400 to 162.550 in 25 kHz steps), with fine tuning available in MAP. Choose your county's assigned transmitter
   when the strongest station is not it. **Scan now** shows every channel's signal strength.
   These settings apply within about 10 seconds; the receiver does not need a restart.
   The service runs from `.venv` (create it first, section 2).
@@ -216,9 +249,12 @@ MAP > Radio, last card "NOAA Weather Radio receiver (RTL-SDR)" (own Save NOAA Se
 - `NOAA_AUDIO_ENABLED` (`.env` only, default True): the MAP/MOP **Weather radio** button (live
   station audio, encoded by `ffmpeg` only while someone listens).
 - `NOAA_SIGNAL_CHECK` (`.env` only, default True): warn (amber NOAA light, one admin notice) when
-  the receiver hears only static for 15 minutes, e.g. antenna knocked over.
-  With both `False`, `rtl_fm` feeds the decoder directly as before. Restart `guardianbridge-noaa`
-  after changing either.
+  the receiver hears only static for 5 minutes, e.g. antenna knocked over.
+  The receiver continues to monitor decoder audio for stalls even when browser audio and signal checking are off. Restart `guardianbridge-noaa` after changing either setting.
+- `MESH_URGENT_ALERTS` (`.env` only, default `critical`): a new life-threatening warning is
+  preceded by a short notice on Meshtastic's alert port (urgent phone notification); the full
+  alert follows as an ordinary message. `all` for every warning, `off` for no notice. Restart the
+  dispatcher after changing it.
 
 Check reception: a Required Weekly Test (RWT) for the configured SAME county codes is sent
 to alert subscribers as "NOAA Weather Radio Weekly Test Received. This is only a NOAA test."

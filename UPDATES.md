@@ -1,5 +1,213 @@
 ## GuardianBridge v1.6 "Vigil"
 
+### December 20, 2026 · Weak stations no longer read as "No station"
+
+Restart the NOAA receiver (`guardianbridge-noaa`).
+
+- **The station check now listens to the voice band (250-3400 Hz), as listeners do.** On a weak station the raw audio is mostly hiss, which hid the speech from the check: the radio showed "No station" while the Weather radio audio was clear. Static still reads as static. Thresholds are unchanged.
+
+### December 20, 2026 · Eleventh review: stock changes and their notices saved together
+
+No database changes. Restart the dispatcher.
+
+- **An operator's stock action (MAP/MOP) and its notices are saved in one transaction.** If a notice cannot be saved, nothing changes and the retry does it all again (before, the retry found the offer already removed and reported a failure).
+- **Match notices ("Offer for your request") are marked as sent only with their saved message.** One that could not be saved is sent again by the minute check, also after a restart.
+- **Recovery records written before the per-packet change** (a whole long message) are read as their packets, so a retry does not resend them.
+- Nested saves use SQLite savepoints: a notice that fails inside a larger change undoes only itself.
+
+### December 20, 2026 · Tenth review: command messages are always saved before a command counts as done
+
+No database changes. Restart the dispatcher.
+
+- **A panel or email command is done only when every message it sends is saved for delivery.** A message that cannot be saved is no longer sent from memory inside a command: the command stops there and is retried (resuming after the messages already saved), so a restart cannot lose its messages and nothing is sent twice.
+- **Progress is kept per radio packet:** a long message split into parts resumes from the part that failed, without repeating the first parts.
+
+### December 20, 2026 · Ninth review: command progress counts only saved messages
+
+No database changes. Restart the dispatcher; the web files update with the copy.
+
+- **A command's progress lists only messages saved for delivery.** A message sent from memory only (its journal write failed) is not counted, so a retry after a restart sends it again instead of skipping it.
+- **Dead letters keep the progress.** When a command that reached some members runs out of retries, the dead letter lists who already got it (`already_sent`); **Requeue** in MAP/MOP passes that on, and the dispatcher sends only to the rest.
+
+### December 20, 2026 · Eighth review: no chained duplicates, partly sent commands resume
+
+No database changes. Restart the dispatcher.
+
+- **Distinct warnings can no longer be held back through a chain of matches.** A report is held back as a duplicate only against an original broadcast, never against another held-back report (three reports 90 seconds apart: the third is outside the first one's window and goes out). Which reports were duplicates is kept in the dispatcher state across restarts.
+- **A panel or email command that fails partway resumes with the rest.** The messages it queued are remembered in `data/command_jobs_ran.json`, and the retry skips them (a relay that reached 1 of 3 members sends only to the other 2). If that progress cannot be saved, the command is not retried (it would repeat messages): it goes to the dead-letter list in MAP saying so.
+
+### December 20, 2026 · Seventh review: three sources, outages, command notes
+
+No database changes. Restart the dispatcher.
+
+- **Three reports of one warning (NWS, radio, FEMA) can no longer vouch for each other.** A held-back report is recorded only against one that is durably sent (recorded before, or saved this run), never against another held-back report.
+- **Owed "alert ended" notices go out even while no alert source can be read.**
+- **A panel or email command whose start note cannot be written is not run** (a crash could otherwise run it twice); it is retried on the normal schedule and ends in the dead-letter list (MAP) if the disk stays unwritable. Mesh commands (SOS, CLEAR, BACK, ...) never use this queue.
+
+### December 20, 2026 · Sixth review: matching alerts, "ended" notices, interrupted commands
+
+No database changes. Restart the dispatcher.
+
+- **The same warning from NWS and the radio can no longer both go unsent.** The second report was recorded as "already sent" even when the first one's copies could not be saved, so after a restart neither might go out. It is now recorded only once the first one is saved; while that one waits to be sent again, the second is held back but not recorded.
+- **"Alert ended" notices are kept until saved.** They are written to the dispatcher state in the same write that drops the member's suppression, and leave that list only once saved for delivery (otherwise sent again later, also after a restart).
+- **A command interrupted by a stop is not run again.** Before a command job runs, it is noted in `data/command_jobs_ran.json`; if the dispatcher stops before its result is recorded, the job is recorded afterwards as "interrupted… not run again" (MAP/MOP stock actions show this), so an operator can check and repeat it if needed.
+
+### December 20, 2026 · Fifth review: a notice is recorded only together with its saved copy
+
+No database changes. Restart the dispatcher.
+
+- **Once-only notices and their "sent" marks are saved in one database transaction** (safety timer reminder and "ran out" notice with its admin emails, welfare reminders, stock reservation reminders, overdue and expiry notices): both are saved, or neither. If the database cannot do that, the notice still goes out at once from memory, stays unrecorded, and is sent again after 1, 2, 5, 10 and then every 15 minutes until it is saved. The earlier limit of three tries (after which it was recorded unsaved, so a restart could lose it) is gone.
+- **The safety timer's SOS is never delayed by this:** its delay counts from the first "ran out" attempt, saved or not.
+- **New weather alerts are recorded as sent only when every copy was saved for delivery**; otherwise they go out again on the same schedule.
+- **A stock listing's expiry and its notice to the owner are saved together**; if that fails, the listing expires on the next run instead.
+- **An admin email that cannot be queued** now counts as not saved (the timer notice is sent again).
+- **A command that ran but could not be recorded** is also remembered in `data/command_jobs_ran.json`, so a restart before the record works does not run it again.
+
+### December 20, 2026 · Fourth review: notices survive database trouble
+
+No database changes. Restart the dispatcher; copy `www/map-items/api_stock_action.php` to the web root. The email processor (cron) picks up its change by itself.
+
+- **Once-only notices are recorded only when they are safely queued.** The safety timer's reminder and "ran out" notice, welfare reminders, and stock reservation reminders and overdue notices were marked as sent before (or regardless of whether) they were saved for delivery; if saving failed, a restart could lose them. Each is now marked only once saved; otherwise it is sent again on the next run, at most three times, then recorded so it does not repeat every minute. The timer's SOS delay still counts from the first "ran out" notice. Welfare and stock reminders are handled one member at a time, so a failure part-way no longer skips the rest.
+- **A command never runs twice.** If recording a finished command failed (e.g. a locked database), it was retried and ran again (a broadcast sent twice). The result is now recorded in one transaction; if that fails, only the record is retried.
+- **MAP/MOP stock actions report what really happened.** The panel waits up to 6 seconds for the dispatcher's answer and shows a refusal ("#12 not changed: …") instead of "done"; if the dispatcher has not answered yet it says so.
+- **An invalid outgoing email is never lost.** It stays queued until it is safely in the quarantine.
+- **Sign-in lockout is documented as it works:** per network address (5 failures in 5 minutes block that address for 5 minutes), deliberately not per account, so nobody can lock the admin out from elsewhere on the network.
+- Removed unused helpers and a test-only fallback in weather broadcasts that could repeat a partly sent broadcast.
+
+### December 20, 2026 · Documentation review
+
+No behavior or database changes. The guides now name the tested receiver (RTL-SDR Blog V3) and the NOAA Weather Radio band (162.400 to 162.550 MHz), explain the current NWS/FEMA/NOAA alert behavior, and align the safety timer, Stock, deployment and rebuild instructions with the code. Check MAP > Radio for the active station after any configuration change.
+
+### December 20, 2026 · Apache configuration in rebuild kits
+
+No database changes. The nightly USB backup job picks up this change on its next run.
+
+- **Rebuild kits now include the active Apache site** as `system/apache-site.conf`. This covers both installations using the current `guardianbridge.conf` and older gateways using `000-default.conf`. The rebuild guide shows how to restore it; older kits without the file use the deployment guide's Apache setup.
+
+### December 20, 2026 · BACK always wins over a safety-timer SOS
+
+No database changes. Restart the dispatcher.
+
+- **BACK sent while the timer was raising its SOS no longer leaves an SOS open.** The SOS is saved only if that same timer run still exists, checked in the same database transaction that saves it: BACK either lands first (no SOS) or after the SOS is saved, and then BACK answers "Safety timer ended, but your SOS is open. If you're safe, send CLEAR." instead of "Welcome back".
+
+### December 20, 2026 · Full review of the last week's changes
+
+No database changes. Restart the dispatcher (the weather fetcher runs from cron and picks up its change by itself).
+
+- **NWS alert checks no longer wait for a slow forecast fetch.** The five-minute weather run held one lock for its whole run, and the one-minute alert checks skipped while it was held. When api.weather.gov is slow (often during severe weather) the forecast and observation retries can take minutes, so a new warning could wait up to 10 minutes. The alerts now have their own lock, held only while alerts are fetched.
+- **An SOS message is never dropped by a busy database.** Messages tied to an incident are checked just before sending (a closed incident's messages are not sent). If the database could not answer (e.g. briefly locked), the message was dropped until the next dispatcher restart; it is now sent anyway.
+- **NWS alerts without a headline are sent.** NWS may leave out the headline; the dispatcher skipped such alerts. The fetcher now builds one from the event, area and issue time.
+- **Nested database transactions** join the outer one instead of failing ("cannot start a transaction within a transaction"). No current code path nests them; this keeps a future change from breaking SOS saving or message retries.
+
+### December 20, 2026 · Second review: safety timer SOS is crash-safe
+
+No database changes. Restart the dispatcher.
+
+- **Safety timer SOS survives a crash or power cut mid-way.** The attempt is marked when it starts; while the timer still exists and no SOS is open, it is made again 90 seconds later. The timer is removed only once the SOS is open (the SOS no longer ends a timer that raised it before saving). If an earlier attempt did open the SOS, the timer just ends: no second SOS.
+- **BACK during a failed SOS attempt stays BACK.** The failure path used to put the old timer back, which could raise an SOS after the member said they were safe. Nothing is put back now.
+- **"Ran out" notice sent first, then recorded.** A stop in between can repeat the notice, never lose it.
+- **Weekly radio test after upgrading during an internet outage.** Sent headlines saved by the previous version have no source; radio ones are now recognised by their wording, so they are not held back with NWS's.
+
+### December 20, 2026 · Review fixes: safety timer, FEMA alerts, weekly test
+
+No database changes. Restart the dispatcher (the FEMA check runs from cron and picks up the change by itself).
+
+- **Safety timer: a failed SOS or "ran out" notice is tried again.** Each step was recorded before it was done, so a failure could leave the timer active without another attempt. The later crash-safe change above keeps the timer until an SOS is open and retries an unfinished attempt after 90 seconds. The overdue notice is recorded only after it is sent.
+- **FEMA: a failed save no longer loses an alert.** The feed entry was recorded as read before the alert was saved; the alerts are now saved first.
+- **FEMA: changing the county codes re-reads the feed.** Entries skipped as "not our county" were never looked at again; the read list now starts over when `SAME_FIPS_CODES` changes.
+- **FEMA: an update that moves an alert to another county (or ends it) removes ours.** It was dropped as "not for us" before its reference to our alert was used.
+- **Weekly radio test during a long internet outage.** While NWS could not be read every sent headline was kept, and the weekly test (the same headline every week) was not sent again. Now only NWS's own headlines are kept while NWS is unreadable (each sent alert's source is remembered).
+
+### December 19, 2026 · NOAA Weather Radio alerts: never missed
+
+No database changes. Restart the dispatcher and `guardianbridge-noaa`.
+
+- **Sent within seconds.** A radio alert used to wait for the dispatcher's once-a-minute check; it now goes out within about 5 seconds of being decoded.
+- **Never lost to a failed write.** If the alerts file cannot be written (disk full, a read-only remount), the alert is kept in memory and the write is retried every 5 seconds until it succeeds. Before, it was logged and lost.
+- **Never dropped by a wrong clock.** An alert heard just now whose own end time has already passed (this computer's clock ahead, e.g. after a power cut with no internet to set it, or the station's behind) was dropped silently as expired. It now goes out, stays active 30 minutes, and the log says to check the clock.
+- **No rescan gaps.** In Auto station mode the receiver went off the air for several seconds every 6 hours to rescan, about as long as an alert header. The rescan is now skipped while the station is heard well.
+- **Stall watchdog always on.** With live audio and the signal check both turned off, the audio went straight to the decoder and the stuck-audio watchdog could not see it. It now always runs.
+
+### December 19, 2026 · Review of the day's changes
+
+No database changes. Restart the dispatcher and `guardianbridge-noaa`.
+
+- **Fix: a cancelled FEMA alert could stay active.** FEMA lists its newest entries first; when an alert and its cancellation were both new in one check (e.g. after an internet outage), the cancellation was read first and the alert then kept until it expired. Entries are now read oldest first.
+- **Fix: "NOAA receiver offline" and "online" notices for a restart of a few seconds.** The receiver restarts itself quickly (stuck audio, a pipeline hiccup, the 6-hourly rescan); a health check falling in those seconds sent both notices. "Offline" now needs the receiver to be down at two checks in a row (about a minute). And "online" always follows an "offline" that was sent: before, it could be held back by the 30-minute cooldown of an earlier "online", leaving admins thinking it was still down.
+- **Emergency words in group chat and stock dialogs:** in `tagin` group mode or a STOCK dialog, "911 fire at the barn" went only to the group or the dialog. The admins are now told as well (the message still goes where it went).
+- **Safety timer:** after a dispatcher restart that delayed the "ran out" message, the SOS came 1 minute later; the member now always gets the full 15 minutes after being told. `back` after the timer already raised an SOS says the SOS is still open and to send CLEAR.
+- **FEMA check:** its own connection without retries and a 25-second budget per run, so a slow FEMA server never pushes the one-minute NWS check past its time limit (what is left is read the next minute). Saved FEMA alerts are dropped when FEMA alerts are turned off or the county codes change.
+- **Release package:** `fema_alerts.py` and `same_codes.py` were missing from it.
+
+### December 19, 2026 · Safety timer, local emergency alerts, emergency words, test alerts
+
+New database table (`safety_timers`, created automatically). Restart the dispatcher. No cron change: the FEMA check runs inside the existing weather fetcher runs.
+
+- **Fix: NWS test and exercise alerts.** NWS also lists alerts marked Test, Exercise, System or Draft (several a day nationwide; one was active while this was written), and GuardianBridge sent whatever it listed. A test issued for your county would have reached every alert subscriber, and an exercise "Tornado Warning" would also have triggered the urgent notice. Only real ("Actual") alerts are kept now.
+- **Local emergency alerts (FEMA IPAWS):** evacuation and shelter-in-place orders, civil emergencies, boil-water notices, AMBER alerts and similar come from county and state emergency managers through FEMA, never through the NWS alerts GuardianBridge reads. It now reads FEMA's public feed every minute for your `SAME_FIPS_CODES` and sends them like other alerts, with their full text in MAP/MOP. `FEMA_ALERTS_ENABLED`.
+- **Emergency words:** a direct message like "911 house on fire" or "help my husband fell", which is not the `SOS` command, used to go unanswered and unnoticed. The admins are now told at once (mesh and email) with the message and last known position. The sender still gets no reply.
+- **Safety timer:** `timer 90 clearing the creek road` = "check on me in 90 minutes". A reminder 10 minutes before; if no `back` by then, the admins are alerted, and 15 minutes later an SOS is raised for them. Shown on the member's row in MAP and MOP. `SAFETY_TIMER_REMIND_MINS`, `SAFETY_TIMER_SOS_AFTER_MINS`.
+
+Ideas from reviewing meshing-around (SpudGunMan, GPLv3); no code was copied.
+
+### December 19, 2026 · Urgent notifications, stuck receiver, audio figures
+
+No database changes. Restart `guardianbridge-noaa` and the dispatcher.
+
+- **Urgent phone notifications:** a new life-threatening warning (tornado, severe thunderstorm, flash flood, extreme wind, tsunami, evacuation, civil danger and similar) is now preceded by a short notice, "⚠️ URGENT: Tornado Warning. Details follow.", on Meshtastic's alert port, which the phone app shows as an urgent notification (Android app 2.6.15 or later, which can break through Do Not Disturb). The full alert follows as an ordinary message, delivered, confirmed and retried exactly as before, so a device or older app that ignores the alert port loses nothing. The notice is sent once and dropped if held up for 15 minutes. `MESH_URGENT_ALERTS`: `critical` (default), `all` or `off`.
+- **Stuck receiver:** if no audio reaches the decoder for 30 seconds (a dongle that stops sending after a USB hiccup, or a hung decoder), the receiver now restarts it. Before, it waited silently while its status still looked healthy. Admins are told when it happens 3 times in an hour (`noaa_audio_stalls`).
+- **Audio figures:** once an hour the receiver logs the audio level, how much was clipped, and how many header copies, decoded and damaged headers it heard ("Audio last hour: ..."). More than 1% clipped is a warning: too-loud audio distorts header tones.
+- **Fix:** damaged-header recovery rejected senders with short callsigns, which are padded with spaces to 8 characters (`WXL57   `). They are read now. Undamaged headers were never affected.
+
+Ideas from reviewing another open-source SAME-to-Meshtastic project (Meshtastic-SAME-EAS-Alerter, GPLv3); no code was copied.
+
+### December 19, 2026 · Quieter log while the internet is down
+
+No restart: the weather fetcher picks it up on its next run.
+
+- The one-minute NWS alerts check logged two error lines every minute while NWS could not be reached: about 2,900 lines a day during an outage, burying the lines that matter. It now logs the first failure, a reminder once an hour ("still failing (62 min)") and one line when it works again. The 5-minute full run still logs each failure, and the last alerts are kept as before.
+
+### December 19, 2026 · Clearer startup notice
+
+No database changes. Takes effect from the dispatcher's next restart.
+
+- A normal stop (`systemctl restart`, an update, a reboot) is now recorded, so the startup notice says "started again after a normal stop". Before, it could not tell one from a crash or power loss, and listed earlier starts as "unknown". The stop itself is unchanged: the dispatcher records it and then ends exactly as before.
+- "Started with no recorded stop" now means it ended abruptly (power loss or crash).
+- Restarts held back from notices are reported "since the last notice at <time>" instead of "in the last 30 min", which was wrong when the last notice was hours earlier.
+
+### December 19, 2026 · NOAA alerts damaged by static
+
+No database changes. Restart `guardianbridge-noaa` (and the dispatcher, for the new admin notice).
+
+- **Fix:** each NOAA Weather Radio alert header is sent 3 times, and the decoder (multimon-ng) reported it only when two copies matched exactly. Tested with synthesized headers: one copy cut off by static plus one with a single wrong bit, and the alert was lost with nothing in the log. The receiver now also gets every copy (`multimon-ng -v 1`) and, when no pair matched, compares them character by character (2 copies must agree on each character), or else uses one complete copy that passes strict checks (real event, originator, state codes, purge time and sender, issued within 6 hours), one for our area first.
+- Every damaged header is logged with the copies heard, and counted on the NOAA card (MAP > Radio). When one cannot be read at all, admins are told to check weather.gov (`noaa_damaged_header`); damaged weekly tests are only logged.
+- "No station" (only static, e.g. antenna down) is now reported after 5 minutes instead of 15. Measured on a gateway: the station reads 0.20-0.41 and static 0.02-0.06 against the 0.10 line, and the old 15-minute warning never fired in a week, so 5 static samples in a row (one a minute) are enough.
+
+### December 19, 2026 · NWS alerts every minute
+
+No database changes and no restart. Existing gateways: add the new line from `scripts/crontab.meshweather` with `sudo crontab -u meshweather -e`.
+
+- NWS alerts were fetched only with the full weather run, every 5 minutes, so a new warning could wait up to 5 minutes before the mesh heard it (NOAA Weather Radio alerts were already immediate). `weather_fetcher.py --alerts-only` now runs in the minutes between and fetches just the alerts. The dispatcher checks for new alerts every minute, so a warning goes out within about 2 minutes of NWS issuing it.
+- The quick check writes and logs only when the alerts change, so `cron.log` and the alert file stay as they were. It shares the fetcher's lock (a running full fetch gets the alerts anyway, so it steps aside quietly) and stops after 45 seconds, so it never delays the next full run. A failed check keeps the last alerts, as before.
+
+### December 19, 2026 · Fresher current weather
+
+No database changes and no restart: the weather fetcher picks it up on its next run.
+
+- **Fix:** the current temperature could be an hour or more old, or come from a farther station. api.weather.gov, the only source read, can lag the stations by over an hour, and sometimes lists a new report without its temperature, so the fetcher moved on to the next station (in one case 45 km away and 7 °F off).
+- The fetcher now also reads each station's raw report (METAR) from NWS (tgftp.nws.noaa.gov, or aviationweather.gov when that is down), which has a new reading about 2 minutes after the station sends it, and uses whichever reading is newer. A report listed without its temperature is read from its raw text. When both report sites are down, api.weather.gov is used as before.
+- Only the stations' full reports are used: hourly, plus extra ones when the weather changes. The readings api.weather.gov lists between them are whole degrees Celsius only (about 2 °F steps) and made the temperature jump against the full reports; forecast.weather.gov does not show them either. A station that never sends full reports still gives its newest reading.
+- New setting `WEATHER_STATION_REPORTS` (on by default).
+
+### December 19, 2026 · Sun and moon times
+
+No database changes. Restart the dispatcher (check for an active SOS first); the weather fetcher picks it up on its next run.
+
+- Forecast broadcasts and the `wx` reply add sunrise, sunset, moonrise and moonset, for example "Sunrise 7:20a, sunset 4:35p. Moonrise 12:30p, moonset 1:50a." The morning forecast gives today's times and the evening one tomorrow's; `wx` gives today's, and tomorrow's from 5 PM. The regular current-weather messages stay as they were.
+- The times come from the U.S. Naval Observatory's yearly tables for the gateway location. `weather_fetcher.py` downloads the whole year once (and next year's during December) into `data/sun_moon.json`, so the times keep working without internet. A failed download is retried after 6 hours; until the tables are in, forecasts go out without the times.
+- New setting `SUN_MOON_TIMES` (on by default), in MAP Settings > Weather broadcasts.
+- MAP Status > Weather & Alerts shows today's times under the forecast ("Sun & Moon Today"), on page load and on every refresh (`www/map-items/sun_moon.php`; the dashboard API's `weather_info.sun_moon`).
+
 ### December 15, 2026 · Reliability and operations
 
 The configured version remains **v1.6.0**. This update adds nullable SQLite columns `outgoing_mesh.ack_deadline`, `welfare_responses.resolved_at` and `welfare_responses.resolved_by`, plus an index on the deadline. Initialization upgrades existing databases automatically. Follow the [upgrade checklist](Docs/Guide%20to%20Deploying%20GuardianBridge.md) and refresh both panels after rollout.
@@ -221,7 +429,7 @@ it adds the new database tables and columns itself. See `Docs/OPERATOR_RUNBOOK.m
   welfare reports and a paper roster for the go-bag; 12-hour logins; backups before deletes.
 - Services, cron jobs and scripts run from `/opt/GuardianBridge/.venv`
   (`scripts/crontab.meshweather`, `scripts/systemd/`).
-- The old `sdr-decoder.service` test decoder (fixed 162.525 MHz) and `SAME_parser.py` are
+- The old `sdr-decoder.service` test decoder (one fixed frequency) and `SAME_parser.py` are
   superseded by `guardianbridge-noaa`; mask the old service so it cannot take the dongle.
 
 ### Community stock

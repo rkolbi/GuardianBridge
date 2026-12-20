@@ -351,6 +351,26 @@ function gb_feed_revision($key) {
     return intval($stmt->fetchColumn() ?: 0) + 1;
 }
 
+/** Running safety timers (TIMER <min>), node_id => [due_at, minutes, note, overdue]. [] if none or no table yet. */
+function gb_load_safety_timers() {
+    try {
+        $rows = gb_db()->query('SELECT node_id, started_at, due_at, minutes, note, overdue_at FROM safety_timers')->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Throwable $e) {
+        return [];  // older database (the dispatcher creates the table) or unreadable: no timers shown
+    }
+    $out = [];
+    foreach ($rows as $r) {
+        $out[(string)$r['node_id']] = [
+            'started_at' => (int)$r['started_at'],
+            'due_at' => (int)$r['due_at'],
+            'minutes' => (int)$r['minutes'],
+            'note' => (string)$r['note'],
+            'overdue' => $r['overdue_at'] !== null || (int)$r['due_at'] <= time(),
+        ];
+    }
+    return $out;
+}
+
 function gb_load_node_statuses() {
     $pdo = gb_db();
     $rows = $pdo->query('SELECT node_id, data_json FROM node_status')->fetchAll(PDO::FETCH_ASSOC);
@@ -702,6 +722,10 @@ function gb_requeue_command_dead_letter($id, &$result = null) {
     if (!is_array($payload)) {
         $result = ['error' => 'Unable to requeue: no valid command payload found in dead-letter record.'];
         return false;
+    }
+    // Messages it had already sent before failing: the dispatcher skips them (no repeats).
+    if (!empty($details['already_sent']) && is_array($details['already_sent'])) {
+        $payload['_already_sent'] = array_values($details['already_sent']);
     }
 
     $queue_result = null;

@@ -251,6 +251,65 @@ class OperationsTests(tr.DispatcherReviewTests):
         self.assertFalse(self.gb_db.mesh_message_current(standdown[1]["_scope"], "!s"))
         self.assertFalse(self.gb_db.mesh_message_current(alerts[0][1]["_scope"], "!s"))
 
+    def test_an_unreadable_scope_check_still_sends_the_message(self):
+        """A busy database during the check used to drop an SOS message until the next restart."""
+        self.msg.send_meshtastic_message("SOS from Ann [#7]", destinationId="!s", wantAck=True, priority=True,
+                                         _scope="sos:7")
+        radio = mock.Mock(spec=["sendText"])
+        self.core.iface = radio
+        with mock.patch.object(self.gb_db, "mesh_message_current", side_effect=RuntimeError("database is locked")), \
+             self.assertLogs(level="WARNING") as logs:
+            for job in self._drain(self.core.send_priority_queue):
+                self.msg._send_one(job, 0)
+        radio.sendText.assert_called_once_with(text="SOS from Ann [#7]", destinationId="!s", wantAck=True)
+        self.assertIn("sending anyway", "\n".join(logs.output))
+
+    def test_write_transactions_nest(self):
+        with self.gb_db.write_transaction():
+            self.gb_db.set_safety_timer("!n", 30)
+            with self.gb_db.retry_transfer():
+                self.gb_db.end_safety_timer("!n")
+        self.assertIsNone(self.gb_db.get_safety_timer("!n"))
+        with self.assertRaises(RuntimeError):
+            with self.gb_db.write_transaction():
+                self.gb_db.set_safety_timer("!n", 30)
+                with self.gb_db.write_transaction():
+                    raise RuntimeError("boom")
+        self.assertIsNone(self.gb_db.get_safety_timer("!n"))   # the whole outer transaction rolled back
+
+    def _overdue_timer(self, node):
+        st = importlib.import_module("dispatcher.safety_timer")
+        self._set_subscribers({node: {"name": "Pat"}, "!s": {"name": "Sam", "is_admin": True}})
+        self.gb_db.set_safety_timer(node, 5, now_ts=int(time.time()) - 60 * 60)
+        return st, self.gb_db.get_safety_timer(node)["started_at"]
+
+    def test_back_while_the_timer_raises_its_sos_wins(self):
+        """Codex: BACK between the timer's claim and the SOS save left an SOS open after 'Welcome back'."""
+        st, started = self._overdue_timer("!p")
+        self.assertTrue(self.gb_db.mark_safety_timer("!p", "overdue_at", started, now_ts=int(time.time()) - 50 * 60))
+        claim, replies = self.gb_db.claim_safety_timer_sos, []
+
+        def claim_then_back(*a, **kw):
+            won = claim(*a, **kw)
+            replies.append(st.cmd_back("!p", ""))   # arrives right after the claim
+            return won
+
+        with mock.patch.object(self.gb_db, "claim_safety_timer_sos", claim_then_back):
+            st.run_safety_timers(datetime.now(self.core.local_tz))
+        self.assertEqual(replies, ["Welcome back. Safety timer ended."])
+        self.assertFalse(self.gb_db.node_has_active_sos("!p"))
+        self.assertNotIn("!p", self.core.active_sos_nodes)
+        self.assertIsNone(self.gb_db.get_safety_timer("!p"))
+
+    def test_back_just_after_the_timer_sos_was_saved_points_to_clear(self):
+        st, started = self._overdue_timer("!p")
+        self.sos.handle_sos_alert("!p", "SOS", "Safety timer ran out", from_safety_timer=True, timer_started=started)
+        self.assertTrue(self.gb_db.node_has_active_sos("!p"))
+        with self.core.active_sos_nodes_lock:
+            self.core.active_sos_nodes.discard("!p")   # saved, not yet in memory
+        self.assertEqual(st.cmd_back("!p", ""), "Safety timer ended, but your SOS is open. If you're safe, send CLEAR.")
+        self.assertTrue(self.gb_db.node_has_active_sos("!p"))   # BACK never ends an SOS
+
     def test_closed_welfare_prompts_and_reminders_do_not_reach_radio(self):
         self._set_subscribers({"!a": {"name": "Ann"}})
         self._patch(self.welfare, "send_meshtastic_message", self.msg.send_meshtastic_message)

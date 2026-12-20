@@ -5,7 +5,7 @@ if (!defined('GB_MAP')) { http_response_code(404); exit; } // part of map.php: n
             $new_settings = $_POST['settings'] ?? []; // Default to empty array
             $save_error_detail = '';
 
-            $checkbox_keys = ['SOS_EMAIL_ENABLED', 'SOSM_EMAIL_ENABLED', 'SOSF_EMAIL_ENABLED', 'SOSP_EMAIL_ENABLED', 'PUBLIC_CHANNEL_SOS_ENABLED', 'STOCK_ENABLED'];
+            $checkbox_keys = ['SOS_EMAIL_ENABLED', 'SOSM_EMAIL_ENABLED', 'SOSF_EMAIL_ENABLED', 'SOSP_EMAIL_ENABLED', 'PUBLIC_CHANNEL_SOS_ENABLED', 'STOCK_ENABLED', 'SUN_MOON_TIMES'];
             foreach (['STOCK_RESERVE_HOURS', 'STOCK_OFFER_HOURS', 'STOCK_NEED_HOURS', 'STOCK_BORROW_DAYS', 'STOCK_MODE_TIMEOUT_MINUTES'] as $gb_stock_key) {
                 if (isset($new_settings[$gb_stock_key])) {
                     $gb_v = trim((string)$new_settings[$gb_stock_key]);

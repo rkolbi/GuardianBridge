@@ -478,6 +478,13 @@ if ($include_all && is_array($subscribers)) {
     }
 }
 
+// Safety timers (TIMER <min>): shown on the member's row in MAP and MOP.
+$safety_timers = gb_load_safety_timers();
+foreach ($output_nodes as &$_node) {
+    $_node['safety_timer'] = $safety_timers[$_node['node_id'] ?? ''] ?? null;
+}
+unset($_node);
+
 $_response_payload = [
     'nodes' => $output_nodes,
     'subscribers_mtime' => $subscribers_mtime

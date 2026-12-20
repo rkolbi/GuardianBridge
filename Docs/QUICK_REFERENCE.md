@@ -1,6 +1,6 @@
 # GuardianBridge · Radio and operator quick reference
 
-**Version 1.6 · December 15, 2026**  
+**Version 1.6 · December 20, 2026**  
 Send one direct message at a time to the gateway. Use the number shown after **#** on an incident alert.
 
 ## From a member’s radio
@@ -12,6 +12,9 @@ Send one direct message at a time to the gateway. Use the number shown after **#
 | Answer an SOS check-in | `OK`, `Y` or `YES` | The check-in timer resets. Your SOS stays open. |
 | End your incident | `CLEAR`, `SAFE` or `CANCEL` | The gateway sends stand-down messages. |
 | Answer an open welfare check | `OK` or `HELP` | OK records a safe reply outside an active SOS. HELP raises a real SOS for a participant. |
+| Set a safety timer | `timer 60 [note]` | For timers longer than the reminder time (10 min by default) the gateway reminds you before time runs out. When it runs out it alerts admins and raises an SOS after the configured delay if you do not answer. |
+| End a safety timer | `back` or `timer off` | Ends a running timer. If its SOS is already open, send `CLEAR` when safe. |
+| Share or request supplies | `stock` | Opens the community stock menu when enabled. Use `stock offer`, `stock need` or `stock available`; see the [Stock guide](FEATURES.md#community-stock-sharing-supplies) for reservations and returns. |
 | See commands | `?` or `? more` | Use the question mark to avoid triggering a welfare response. |
 | Check the gateway | `gateway` (or `gw`) | Returns a status summary. |
 
@@ -31,6 +34,8 @@ With several incidents open, `ACK` or `RESPONDING` alone returns a menu with IDs
 
 ## On the operator screen
 
+The **Weather radio** button in either MAP or MOP lets a signed-in operator listen to the NOAA Weather Radio station currently tuned by the receiver. Click it again to stop listening.
+
 1. Check the dispatcher heartbeat and radio connection. A stale screen cannot confirm current conditions.
 2. Match the sender, incident ID and time. Acknowledging the browser alarm silences that screen. A responder sends a separate mesh acknowledgment.
 3. After confirming resolution, select **Clear SOS #42** or **STAND DOWN #42** for the matching incident. Verify that it closes. Refresh before retrying a rejected clearance.
@@ -42,4 +47,4 @@ With several incidents open, `ACK` or `RESPONDING` alone returns a menu with IDs
 - **Waiting** means queued for transmission. **Awaiting ACK** means the gateway is waiting for a radio receipt. **Pending retry** means a failed message is held for later contact.
 - The confirmation deadline is 180 seconds. Retryable messages can be attempted up to five more times within 12 hours of the first failure. A lost receipt can cause a duplicate.
 
-[System guide](README.md) · [Operator runbook](OPERATOR_RUNBOOK.md)
+[System guide](../README.md) · [Operator runbook](OPERATOR_RUNBOOK.md)

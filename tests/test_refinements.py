@@ -87,13 +87,24 @@ class WeatherCycleTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
         self.wf = importlib.import_module("weather_fetcher")
         self.files = {name: os.path.join(self.dir, f"{name.lower()}.json") for name in
-                      ("WEATHER_CURRENT_FILE", "WEATHER_FORECAST_FILE", "WEATHER_ALERTS_FILE", "NWS_POINTS_CACHE_FILE")}
+                      ("WEATHER_CURRENT_FILE", "WEATHER_FORECAST_FILE", "WEATHER_ALERTS_FILE", "NWS_POINTS_CACHE_FILE",
+                       "SUN_MOON_FILE")}
         values = dict(self.files, WEATHER_FETCHER_LASTRUN_FILE=os.path.join(self.dir, "weather_fetcher.lastrun"),
-                      DATA_DIR=self.dir, LATITUDE=40.0, LONGITUDE=-90.0)
+                      DATA_DIR=self.dir, LATITUDE=40.0, LONGITUDE=-90.0,
+                      FEMA_ALERTS_FILE=os.path.join(self.dir, "fema_alerts.json"), FEMA_ALERTS_ENABLED=False)
         for name, value in values.items():
             patcher = mock.patch.object(self.wf.settings, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
+        # The USNO tables: canned, never the real site (and never the live data/sun_moon.json).
+        self.usno_calls = []
+
+        def usno(url):
+            self.usno_calls.append(url)
+            raise OSError("no network in tests")
+        patcher = mock.patch.object(self.wf.sun_moon, "_http_get_text", usno)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.now = datetime.datetime.now(datetime.timezone.utc)
         self.routes = {
             "/points/": {"properties": {"forecast": "https://nws.invalid/forecast",
@@ -110,14 +121,29 @@ class WeatherCycleTests(unittest.TestCase):
                 {"id": "junk"},
             ]},
         }
+        # Raw station reports: none unless a test adds one ("/metar/stations/KXXX.TXT", "aviationweather.gov").
+        self.routes["tgftp.nws.noaa.gov"] = FakeResponse(None, status=404, text="")
+        self.routes["aviationweather.gov"] = FakeResponse(None, status=404, text="")
         self.asked = []
-        patcher = mock.patch.object(self.wf.session, "get", self._get)
+        # main()'s run-time alarm would go off later, in some other test: record it instead.
+        self.limits = []
+        patcher = mock.patch.object(self.wf, "limit_run_time", lambda seconds, name: self.limits.append(seconds))
         patcher.start()
         self.addCleanup(patcher.stop)
+        for target in (self.wf.session, self.wf.report_session):
+            patcher = mock.patch.object(target, "get", self._get)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
-    def _obs(self, c, age_min, rh=50.0):
+    def _obs(self, c, age_min, rh=50.0, raw="KXXX full report"):
+        """api.weather.gov's list for a station: one reading (a full report unless raw is empty)."""
         ts = (self.now - datetime.timedelta(minutes=age_min)).isoformat().replace("+00:00", "Z")
-        return {"properties": {"temperature": {"value": c}, "relativeHumidity": {"value": rh}, "timestamp": ts}}
+        return {"features": [{"properties": {"temperature": {"value": c}, "relativeHumidity": {"value": rh},
+                                             "timestamp": ts, "rawMessage": raw}}]}
+
+    def _metar(self, station, age_min, groups):
+        t = self.now - datetime.timedelta(minutes=age_min)
+        return f"{station} {t:%d%H%M}Z AUTO 21011KT 10SM CLR {groups}"
 
     def _get(self, url, timeout=None):
         self.asked.append(url)
@@ -169,11 +195,98 @@ class WeatherCycleTests(unittest.TestCase):
         self.routes["/stations/KOLD/"] = FakeResponse(None, text="<html>oops</html>")
         self.assertEqual(self.wf.pick_observation(["KOLD", "KGOOD"])["_station_id"], "KGOOD")
 
+    def test_raw_station_reports(self):
+        now = datetime.datetime(2026, 12, 19, 16, 10, tzinfo=datetime.timezone.utc)
+        parse = lambda raw, at=now: self.wf.parse_metar(raw, at)
+        obs = parse("KAAA 191553Z AUTO 21011G15KT 10SM CLR 05/M04 A3015 RMK AO2 SLP218 T00501039")
+        self.assertEqual((obs["temperature"]["value"], obs["timestamp"]), (5.0, "2026-12-19T15:53:00+00:00"))
+        self.assertAlmostEqual(obs["relativeHumidity"]["value"], 52.6, delta=0.5)
+        self.assertEqual(parse("METAR KAAA 191353Z AUTO CLR M04/M07 A3014 RMK AO2 T10391067")["temperature"]["value"], -3.9)
+        self.assertEqual(parse("SPECI KAAA 191612Z 3SM -RA BR OVC008 M02/M03 A3010 RMK AO2")["temperature"]["value"], -2.0)
+        self.assertEqual(parse("KAAA 191553Z 1 1/2SM BR 03/02 A3015")["temperature"]["value"], 3.0)  # not the visibility
+        self.assertEqual(parse("KAAA 191553Z 05/ A3015")["relativeHumidity"]["value"], None)
+        for bad in ("KAAA 191553Z AUTO CLR M/M A3015 RMK AO2", "KAAA AUTO 05/M04", "", None, "garbage"):
+            self.assertIsNone(parse(bad))
+        new_year = datetime.datetime(2027, 1, 1, 0, 5, tzinfo=datetime.timezone.utc)
+        self.assertEqual(parse("KAAA 312353Z 01/M01", new_year)["timestamp"], "2026-12-31T23:53:00+00:00")
+        self.assertEqual(parse("KAAA 201000Z 01/M01")["timestamp"][:10], "2026-11-20")   # never in the future
+
+    def test_a_newer_station_report_beats_a_lagging_api(self):
+        self.routes["/stations"] = {"features": [{"properties": {"stationIdentifier": "KAAA"}}]}
+        self.routes["/stations/KAAA/"] = self._obs(c=1.0, age_min=70, rh=80)
+        self.routes["/metar/stations/KAAA.TXT"] = FakeResponse(None, text="2026/12/19 15:53\n" + self._metar("KAAA", 12, "05/M04 A3015 RMK AO2 T00501039"))
+        self.assertEqual(self.wf.run_cycle(), 0)
+        current = self._read("WEATHER_CURRENT_FILE")
+        self.assertEqual((current["station_id"], current["temperature_f"], current["humidity"]), ("KAAA", 41, 53))
+        self.assertAlmostEqual(current["observation_age_minutes"], 12, delta=1)
+        # NWS file down: aviationweather.gov has the same reports, newest first.
+        self.routes["/metar/stations/KAAA.TXT"] = FakeResponse(None, status=503, text="")
+        self.routes["aviationweather.gov"] = FakeResponse(None, text="\n".join(
+            ["METAR " + self._metar("KAAA", 5, "06/M04 A3015"), "METAR " + self._metar("KAAA", 65, "04/M04 A3015")]))
+        self.wf.run_cycle()
+        self.assertEqual(self._read("WEATHER_CURRENT_FILE")["temperature_f"], 43)
+        # Both down: api.weather.gov as before.
+        self.routes["aviationweather.gov"] = FakeResponse(None, status=502, text="")
+        self.wf.run_cycle()
+        self.assertEqual(self._read("WEATHER_CURRENT_FILE")["temperature_f"], 34)
+        # An older station report loses to a newer API reading.
+        self.routes["/metar/stations/KAAA.TXT"] = FakeResponse(None, text=self._metar("KAAA", 90, "09/M04 A3015"))
+        self.routes["/stations/KAAA/"] = self._obs(c=2.0, age_min=30)
+        self.wf.run_cycle()
+        self.assertEqual(self._read("WEATHER_CURRENT_FILE")["temperature_f"], 36)
+
+    def test_api_reading_without_numbers_uses_its_raw_report(self):
+        self.routes["/stations"] = {"features": [{"properties": {"stationIdentifier": s}} for s in ("KAAA", "KBBB")]}
+        listed = self._obs(c=None, age_min=10, rh=None)
+        listed["features"][0]["properties"]["rawMessage"] = self._metar("KAAA", 10, "02/M05 A3015 RMK AO2 T00221050")
+        self.routes["/stations/KAAA/"] = listed
+        self.routes["/stations/KBBB/"] = self._obs(c=1.0, age_min=5)
+        with mock.patch.object(self.wf.settings, "WEATHER_STATION_REPORTS", False):
+            self.assertEqual(self.wf.run_cycle(), 0)
+        current = self._read("WEATHER_CURRENT_FILE")
+        self.assertEqual((current["station_id"], current["temperature_f"]), ("KAAA", 36))   # not the next station
+        self.assertFalse([u for u in self.asked if "tgftp" in u or "aviationweather" in u])   # setting off: not asked
+
+    def test_whole_degree_readings_between_full_reports_are_skipped(self):
+        self.routes["/stations"] = {"features": [{"properties": {"stationIdentifier": "KAAA"}}]}
+        between = self._obs(c=9.0, age_min=5, raw="")["features"]          # newer, whole degrees only
+        full = self._obs(c=9.4, age_min=22, rh=42)["features"]
+        self.routes["/stations/KAAA/"] = {"features": between + full}
+        self.wf.run_cycle()
+        current = self._read("WEATHER_CURRENT_FILE")
+        self.assertEqual((current["temperature_f"], round(current["observation_age_minutes"])), (49, 22))
+        # A station that never sends full reports still gives its newest reading.
+        self.routes["/stations/KAAA/"] = {"features": between + self._obs(c=7.0, age_min=40, raw="")["features"]}
+        self.wf.run_cycle()
+        self.assertEqual(self._read("WEATHER_CURRENT_FILE")["temperature_f"], 48)
+
     def test_failed_forecast_keeps_the_old_forecast(self):
         self.wf.save_json(self.files["WEATHER_FORECAST_FILE"], {"periods": ["old"]})
         self.routes["/forecast"] = FakeResponse({}, status=500)
         self.assertEqual(self.wf.run_cycle(), 0)
         self.assertEqual(self._read("WEATHER_FORECAST_FILE"), {"periods": ["old"]})
+
+    def test_sun_moon_tables_go_to_the_settings_file_and_never_block(self):
+        from tests.test_sun_moon import usno_page
+        self.assertEqual(self.wf.run_cycle(), 0)                     # USNO down: the rest still runs
+        self.assertTrue(self.usno_calls)
+        self.assertIsNotNone(self._read("WEATHER_FORECAST_FILE"))
+        os.remove(self.files["SUN_MOON_FILE"])                         # forget the failure
+
+        def usno(url):
+            year = int(url.split("year=")[1].split("&")[0])
+            return usno_page("sun" if "task=0" in url else "moon", year)
+        with mock.patch.object(self.wf.sun_moon, "_http_get_text", usno):
+            self.assertEqual(self.wf.run_cycle(), 0)
+        saved = self._read("SUN_MOON_FILE")
+        self.assertEqual((saved["lat"], saved["lon"]), (40.0, -90.0))
+        self.assertIn(str(datetime.datetime.now().year), saved["years"])
+        with mock.patch.object(self.wf.settings, "SUN_MOON_TIMES", False):
+            self.usno_calls.clear()
+            os.remove(self.files["SUN_MOON_FILE"])
+            self.wf.run_cycle()
+            self.assertEqual(self.usno_calls, [])
+            self.assertFalse(os.path.exists(self.files["SUN_MOON_FILE"]))
 
     def test_observation_times(self):
         parse = self.wf._parse_observation_timestamp
@@ -188,6 +301,113 @@ class WeatherCycleTests(unittest.TestCase):
         with mock.patch.object(self.wf, "acquire_instance_lock", lambda path: False), \
              mock.patch.object(self.wf, "run_cycle", side_effect=AssertionError("must not run")):
             self.assertEqual(self.wf.main(), 0)
+
+    def test_alerts_only_check_saves_new_alerts_and_nothing_else(self):
+        self.assertEqual(self.wf.main(["--alerts-only"]), 0)
+        self.assertEqual([a["id"] for a in self._read("WEATHER_ALERTS_FILE")], ["a1"])
+        self.assertTrue(all("/alerts/" in url for url in self.asked))
+        for name in ("WEATHER_CURRENT_FILE", "WEATHER_FORECAST_FILE", "SUN_MOON_FILE"):
+            self.assertFalse(os.path.exists(self.files[name]), name)
+        self.assertFalse(os.path.exists(self.wf.settings.WEATHER_FETCHER_LASTRUN_FILE))  # full runs' health mark
+
+    def test_an_nws_alert_without_a_headline_still_gets_one(self):
+        props = {"event": "Flash Flood Warning", "areaDesc": "Demo County, NY", "sent": "2026-12-19T14:05:00-05:00"}
+        first = self.wf._fallback_headline(props)
+        self.assertEqual(first, "Flash Flood Warning for Demo County, NY (issued 2026-12-19 14:05)")
+        self.assertEqual(self.wf._fallback_headline(dict(props)), first)    # stable: sent once, not every check
+        self.assertEqual(self.wf._fallback_headline({}), "Weather alert")
+
+    def test_a_slow_full_run_does_not_stop_the_one_minute_alert_check(self):
+        """The full fetch holds its lock for its whole run (forecast retries can take minutes);
+        the alert check needs only the alerts lock, free again once the full run's alerts are done."""
+        full = os.path.join(self.wf.settings.DATA_DIR, "weather_fetcher.lock")
+        self.assertTrue(self.wf.acquire_instance_lock(full))
+        try:
+            self.assertEqual(self.wf.main(["--alerts-only"]), 0)
+        finally:
+            self.wf.release_instance_lock(full)
+        self.assertEqual([a["id"] for a in self._read("WEATHER_ALERTS_FILE")], ["a1"])
+
+    def test_alert_checks_never_overlap(self):
+        alerts = self.wf._alerts_lock_path()
+        held = lambda path: path != alerts   # another run holds the alerts lock
+        with mock.patch.object(self.wf, "acquire_instance_lock", held):
+            self.assertEqual(self.wf.main(["--alerts-only"]), 0)   # skipped, quietly
+        self.assertFalse(os.path.exists(self.files["WEATHER_ALERTS_FILE"]))
+        with mock.patch.object(self.wf, "acquire_instance_lock", held), \
+             mock.patch.object(self.wf, "update_alerts_file", side_effect=AssertionError("must not run")):
+            self.wf.main()                                     # the full run skips its alerts step too
+
+    def test_alerts_only_check_leaves_unchanged_alerts_alone(self):
+        self.wf.main(["--alerts-only"])
+        os.utime(self.files["WEATHER_ALERTS_FILE"], (1, 1))
+        with self.assertNoLogs(level="INFO"):
+            self.assertEqual(self.wf.main(["--alerts-only"]), 0)
+        self.assertEqual(os.path.getmtime(self.files["WEATHER_ALERTS_FILE"]), 1)
+
+    def test_alerts_only_check_failure_keeps_the_old_alerts(self):
+        self.wf.save_json(self.files["WEATHER_ALERTS_FILE"], [{"id": "old"}])
+        self.routes["/alerts/"] = FakeResponse({"error": "busy"}, status=503)
+        self.assertEqual(self.wf.main(["--alerts-only"]), 1)
+        self.assertEqual(self._read("WEATHER_ALERTS_FILE"), [{"id": "old"}])
+
+    def test_alerts_only_check_logs_an_outage_once_an_hour_not_every_minute(self):
+        self.routes["/alerts/"] = FakeResponse({"error": "busy"}, status=503)
+        with self.assertLogs(level="ERROR") as logs:
+            self.assertEqual(self.wf.main(["--alerts-only"]), 1)
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("logged once an hour", logs.output[0])
+        with self.assertNoLogs(level="INFO"):
+            for _ in range(3):                                   # the next minutes: nothing
+                self.assertEqual(self.wf.main(["--alerts-only"]), 1)
+        state_file = os.path.join(self.dir, self.wf.ALERTS_CHECK_STATE_FILE)
+        with open(state_file) as f:
+            state = json.load(f)
+        self.wf.save_json(state_file, {"failing_since": state["failing_since"] - 3700, "last_logged": state["last_logged"] - 3700})
+        with self.assertLogs(level="ERROR") as logs:            # an hour on: one reminder
+            self.wf.main(["--alerts-only"])
+        self.assertIn("still failing (62 min)", logs.output[0])
+        with self.assertNoLogs(level="INFO"):
+            self.wf.main(["--alerts-only"])
+        self.routes["/alerts/"] = {"features": []}
+        with self.assertLogs(level="INFO") as logs:             # back: one line, state cleared
+            self.assertEqual(self.wf.main(["--alerts-only"]), 0)
+        self.assertTrue(any("working again after 62 min" in line for line in logs.output))
+        self.assertFalse(os.path.exists(state_file))
+        with self.assertNoLogs(level="INFO"):
+            self.wf.main(["--alerts-only"])
+
+    def test_full_run_still_logs_every_alert_failure(self):
+        self.routes["/alerts/"] = FakeResponse({"error": "busy"}, status=503)
+        for _ in range(2):
+            with self.assertLogs(level="ERROR") as logs:
+                self.wf.run_cycle()
+            self.assertTrue(any("Failed to fetch alerts" in line for line in logs.output))
+
+    def test_alerts_only_check_steps_aside_quietly_for_a_running_fetch(self):
+        with mock.patch.object(self.wf, "acquire_instance_lock", lambda path: False), \
+             mock.patch.object(self.wf, "update_alerts_file", side_effect=AssertionError("must not run")), \
+             self.assertNoLogs(level="WARNING"):
+            self.assertEqual(self.wf.main(["--alerts-only"]), 0)
+
+    def test_alerts_only_check_has_a_short_time_limit(self):
+        self.wf.main(["--alerts-only"])
+        self.wf.main([])
+        self.assertEqual(self.limits, [self.wf.ALERTS_ONLY_SECONDS, 600])
+        self.assertLess(self.wf.ALERTS_ONLY_SECONDS, 60)
+
+    def test_cron_runs_the_alert_check_in_the_minutes_between_full_runs(self):
+        lines = [l for l in (ROOT / "scripts" / "crontab.meshweather").read_text().splitlines()
+                 if "weather_fetcher.py" in l and not l.startswith("#")]
+        full, = [l for l in lines if "--alerts-only" not in l]
+        quick, = [l for l in lines if "--alerts-only" in l]
+        self.assertTrue(full.startswith("*/5 "))
+        minutes = set()
+        for part in quick.split()[0].split(","):
+            lo, hi = map(int, part.split("-"))
+            minutes |= set(range(lo, hi + 1))
+        self.assertEqual(minutes, {m for m in range(60) if m % 5})
+        self.assertEqual(quick.split()[1:5], ["*", "*", "*", "*"])
 
     def test_save_json_never_leaves_a_half_written_file(self):
         target = os.path.join(self.dir, "sub", "x.json")
@@ -260,9 +480,13 @@ class ReleasePackageTests(unittest.TestCase):
         if not tracked:
             self.skipTest("not a git checkout")
         top = {path.split("/")[0] for path in tracked}
-        not_shipped = {".gitignore", "go"}  # development only
+        # development only; SHARING.md describes the public source copy, not an installation
+        not_shipped = {".gitignore", "go", "SHARING.md"}
         self.assertEqual(top - listed - not_shipped, set(), "tracked but left out of the release package")
         self.assertIn("LICENSE", listed)
+        # The bundled Leaflet, Tailwind and Inter licenses must ship with the files they cover.
+        self.assertIn("THIRD_PARTY_NOTICES.md", listed)
+        self.assertIn("third_party", listed)
 
 
 class UnusedImportTests(unittest.TestCase):

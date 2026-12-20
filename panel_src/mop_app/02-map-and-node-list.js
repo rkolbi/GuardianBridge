@@ -119,6 +119,16 @@
                 }
             }
 
+            function safetyTimerBadge(node, overdueClass, runningClass) {
+                const t = node && node.safety_timer;
+                if (!t || !t.due_at) return '';
+                const at = new Date(Number(t.due_at) * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+                const text = t.overdue ? `⏱ TIMER RAN OUT ${at}` : `⏱ back by ${at}`;
+                const title = `Safety timer: ${Number(t.minutes) || '?'} min` + (t.note ? ` - ${t.note}` : '') +
+                    (t.overdue ? '. Ran out with no BACK: contact them.' : '. They send BACK when safe.');
+                return `<span class="${t.overdue ? overdueClass : runningClass}" title="${escapeHTML(title)}">${escapeHTML(text)}</span>`;
+            }
+
             function getNodeListSosRole(node) {
                 if (node.sos_role === 'SENDER') return { text: 'Awaiting Response', textClass: 'node-role-sender', itemClass: 'node-item-sender' };
                 if (node.sos_role === 'RESPONDER') return { text: 'Responding', textClass: 'node-role-responder', itemClass: 'node-item-responder' };
@@ -146,7 +156,7 @@
                         <span class="status-dot ${statusClass}"></span>
                         <div class="node-text">
                             <div class="node-name">${escapeHTML(name)}${nodeId && name !== nodeId ? `<span class="node-id">${escapeHTML(nodeId)}</span>` : ''}</div>
-                            <div class="node-meta">Last heard: <span class="node-age">${escapeHTML(lastHeard)}</span> ${sosBadge} ${roleBadge}</div>
+                            <div class="node-meta">Last heard: <span class="node-age">${escapeHTML(lastHeard)}</span> ${sosBadge} ${roleBadge} ${safetyTimerBadge(node, 'node-meta pill-timer-overdue', 'node-meta pill-timer')}</div>
                         </div>
                     </div>
                 `;
@@ -246,6 +256,7 @@
                         <td class="${indentClass}">
                             ${standDownForm}
                             ${sosIndicator}
+                            ${safetyTimerBadge(node, 'pill-timer-overdue', 'pill-timer')}
                             <button type="button" class="open-dm-chat" data-node-id="${escapeHTML(node.node_id)}" data-node-name="${escapeHTML(node.name || node.node_id)}">${escapeHTML(node.node_id)}</button>
                             ${node.name ? `<span class="status-muted"> (${escapeHTML(node.name)})</span>` : ''}
                         </td>

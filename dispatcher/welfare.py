@@ -14,7 +14,9 @@ import time
 import gb_db
 import settings
 from . import core
-from .messaging import send_meshtastic_message
+from .messaging import NoticeRetries, send_meshtastic_message, send_once
+
+_reminders = NoticeRetries()
 
 PREFIX_WELFARE = "\U0001FA7A"  # stethoscope
 DEFAULT_QUESTION = "Welfare check: are you OK? Reply OK if you are safe, or HELP if you need help."
@@ -193,10 +195,13 @@ def run_welfare_tasks(now=None):
     ]
     if not pending:
         return
-    gb_db.mark_welfare_reminded(check["id"], pending)
     logging.info(f"Welfare check {check['id']}: reminding {len(pending)} subscriber(s) who have not answered.")
     for node_id in pending:
-        _send(f"Reminder: {check['message']}", node_id, check["id"])
+        # One at a time, each reminder saved together with its mark (messaging.send_once): a
+        # failure for one member never skips the others or loses theirs.
+        send_once(("welfare", check["id"], node_id), _reminders,
+                  lambda n=node_id: _send(f"Reminder: {check['message']}", n, check["id"]),
+                  lambda n=node_id: gb_db.mark_welfare_reminded(check["id"], [n]))
 
 
 def cmd_welfare(sender, args):

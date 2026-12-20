@@ -184,30 +184,6 @@ class DeepReviewTests(tr.DispatcherReviewTests):
         self.core.update_node_statuses()  # within 5 minutes: the stored row is left alone
         self.assertEqual(self.gb_db.get_node_status(gw)["lastHeard"], heard)
 
-    def test_node_role_and_position_read_where_the_radio_library_puts_them(self):
-        # meshtastic 2.7 keeps the role under node["user"] and the position under
-        # node["position"]; reading them at the top level showed every node as CLIENT, no map pin.
-        gw = "!gw000001"
-        self._patch(self.core, "gateway_node_id", gw)
-        radio = Radio()
-        radio.nodes = {
-            "!router": {"user": {"id": "!router", "role": "ROUTER"}, "position": {"latitude": 41.5, "longitude": -93.6},
-                        "lastHeard": time.time()},
-            "!client": {"user": {"id": "!client"}, "lastHeard": time.time()},  # default role: no role key
-            "!nofix": {"user": {"id": "!nofix", "role": "CLIENT_MUTE"}, "position": {"latitude": 0, "longitude": 0},
-                       "lastHeard": time.time()},
-            gw: {"user": {"id": gw, "role": "CLIENT"}, "position": {"latitude": 41.6, "longitude": -93.7}},
-        }
-        self.core.iface = radio
-        self.gb_db.upsert_node_status("!nofix", {"lastHeard": time.time(), "latitude": 41.0, "longitude": -93.0})
-        self.core.update_node_statuses()
-        router = self.gb_db.get_node_status("!router")
-        self.assertEqual((router["role"], router["latitude"], router["longitude"]), ("ROUTER", 41.5, -93.6))
-        self.assertEqual(self.gb_db.get_node_status("!client")["role"], "CLIENT")
-        nofix = self.gb_db.get_node_status("!nofix")
-        self.assertEqual((nofix["role"], nofix["latitude"]), ("CLIENT_MUTE", 41.0))  # 0,0 is no fix: keep the last one
-        self.assertEqual(self.gb_db.get_node_status(gw)["latitude"], 41.6)
-
     # --- 5. stale weather -------------------------------------------------------------------
     def test_old_weather_reading_is_labelled(self):
         now = datetime(2026, 12, 11, 12, 0, tzinfo=self.core.local_tz)

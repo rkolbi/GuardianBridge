@@ -58,7 +58,7 @@ class SameDecodingTests(unittest.TestCase):
 
     def header(self, event="TOR", locations="036047", org="WXR", purge="0045"):
         jjj = self.now.timetuple().tm_yday
-        return f"EAS: ZCZC-{org}-{event}-{locations}+{purge}-{jjj:03d}1655-KSGF/NWS-"
+        return f"EAS: ZCZC-{org}-{event}-{locations}+{purge}-{jjj:03d}1655-KOKX/NWS-"
 
     def test_every_official_event_code_has_its_name(self):
         for code, name in OFFICIAL_EVENT_CODES.items():
@@ -80,7 +80,7 @@ class SameDecodingTests(unittest.TestCase):
         h = self.r.parse_same_header(self.header("SVR", "036047-836047-036081-036000", org="CIV", purge="0130"), self.now)
         self.assertEqual(h["originator_name"], "Civil authorities")
         self.assertEqual(h["locations"], ["036047", "836047", "036081", "036000"])
-        self.assertEqual(h["sender"], "KSGF/NWS")
+        self.assertEqual(h["sender"], "KOKX/NWS")
         self.assertEqual(datetime.fromisoformat(h["expires"]) - datetime.fromisoformat(h["issued"]),
                          datetime(2000, 1, 1, 1, 30) - datetime(2000, 1, 1))
         for org in ("WXR", "EAS", "PEP"):

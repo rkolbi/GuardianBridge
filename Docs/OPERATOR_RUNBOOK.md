@@ -1,18 +1,17 @@
 # GuardianBridge Operator Runbook
 
-**Vigil 1.6 · Updated December 15, 2026** · [Printable radio reference](QUICK_REFERENCE.md)
+**Vigil 1.6 · Updated December 20, 2026** · [Printable radio reference](QUICK_REFERENCE.md)
 
-Fill in the site details below for your installation. Confirm them locally before printing. Keep the completed copy with the server. It is written so that someone who did not
-build the system can keep it running during an emergency.
+Record your site details in a private local copy of this runbook. Confirm them locally before printing and keep the completed copy with the server. This guide helps an operator maintain the system during an emergency.
 
 | | |
 |---|---|
-| Server | `<hostname>`, `<host-or-IP>` |
-| Admin panel (MAP) | `http://<host-or-IP>/map.php` |
-| Operator panel (MOP) | `http://<host-or-IP>/mop.php` |
-| Gateway radio | `<connection>`, node `<node-id>`, preset `<preset>` |
-| Internet | `<provider>` (the gateway works without it, see section 4) |
-| Power | `<backup type and expected runtime>` |
+| Server | `<server-name>`, `<server-address>` |
+| Admin panel (MAP) | `http://<server-address>/map.php` |
+| Operator panel (MOP) | `http://<server-address>/mop.php` |
+| Gateway radio | Record the connection, node ID and preset locally |
+| Internet | Record the local connection type. The gateway can operate without internet |
+| Power | Record the backup-power arrangement locally |
 
 ---
 
@@ -62,9 +61,9 @@ Log in on the server (keyboard and screen, or `ssh` from the LAN), then:
 | Gateway not answering | Check heartbeat, radio and logs first. For a planned restart, follow the maintenance checklist below. |
 | See what it is doing | `journalctl -u guardianbridge -n 100 --no-pager` |
 | Watch live | `journalctl -u guardianbridge -f` (Ctrl+C to stop) |
-| Radio unplugged or reset | Plug it back in. The service retries by itself every few seconds; no action needed. |
+| Radio unplugged or reset | Reconnect it. The service retries automatically; confirm the Radio light and a routine `gateway` reply after it reconnects. |
 | Service status | `systemctl status guardianbridge guardianbridge-noaa` |
-| Server rebooted / power returned | Nothing to do: everything starts automatically. Admins get a "Gateway started" message. |
+| Server rebooted / power returned | Nothing to do: everything starts automatically. Admins get a "Gateway started" message: "after a normal stop" (restart, update or reboot), "after: <reason>" (it restarted itself), or "with no recorded stop" (power loss or crash). |
 
 The dispatcher **restarts itself** if it crashes, loses the radio, or stops responding
 (systemd watchdog, within about 2 minutes). The dispatcher restores eligible unsent messages and retains pending confirmation deadlines. Repeated restarts are reported to admins in one message.
@@ -88,6 +87,7 @@ receiving"**: check the antenna connection first, then swap the radio (section 7
 | `wx` | Current forecast |
 | `status` | Your own subscription settings |
 | `alerts on/off`, `weather on/off`, `forecasts on/off` | Choose what you receive |
+| `timer 60 [note]` / `back` | Safety timer: sends a reminder before expiry, alerts admins when overdue, then raises an SOS after the configured delay. `back` ends a running timer; if an SOS is already open, send `CLEAR` when safe. |
 | `suppress` / `unsuppress` | Stop / restart the repeats of the weather alerts active now (new alerts and an "ended" message still come) |
 | `stock` | Community supplies: offer, ask for, reserve and pick up (section 5d) |
 | `?` | Command list (one-message summary on LONG_SLOW; `? more` for all) |
@@ -102,7 +102,7 @@ receiving"**: check the antenna connection first, then swap the radio (section 7
 
 **SOS facts:** an SOS goes to responders tagged for that type. If none are tagged, it goes to
 all SOS responders and admins. If no assigned responder has been heard in six hours, the gateway widens the group. If nobody is reachable, or nobody acknowledges or responds within five minutes, alert subscribers receive a wider alert. Locations are sent as plain coordinates
-(`40.7128, -74.0060` in this example) that work on any GPS or paper map, plus a map link.
+(`36.58777, -92.05063`) that work on any GPS or paper map, plus a map link.
 
 ---
 
@@ -110,7 +110,7 @@ all SOS responders and admins. If no assigned responder has been heard in six ho
 
 * SOS, check-ins, direct messages and group messages **keep working** (they never need internet).
 * Users are told once: "GuardianBridge lost internet ... SOS and mesh messages still work."
-* NWS weather alerts stop. **NOAA Weather Radio alerts keep coming** if the RTL-SDR dongle
+* Fresh NWS and FEMA alerts stop. **NOAA Weather Radio alerts keep coming** if the RTL-SDR dongle
   and antenna are plugged in (MAP Readiness card shows "NOAA Weather Radio: listening").
 * Email in and out is queued and sent when the internet returns.
 * Weather updates still go out on schedule with the last reading, labelled with its time:
@@ -149,6 +149,8 @@ all SOS responders and admins. If no assigned responder has been heard in six ho
 MAP > Radio > **NOAA Weather Radio receiver (RTL-SDR)**, the last card of the Radio tab. It has its
 own **Save NOAA Settings** button (Settings' Save Settings never changes it):
 
+The receiver is an RTL-SDR dongle (tested with an **RTL-SDR Blog V3**) tuned to one NOAA Weather Radio channel between **162.400 and 162.550 MHz**. Confirm the displayed station and SAME county codes during each shift; a replacement receiver may need a different gain or frequency correction setting.
+
 * **Station frequency**: **Auto** scans the 7 NOAA channels and listens to the strongest. The
   strongest is not always your area's assigned transmitter (the one that sends your county's
   warnings), so pick its channel instead: 162.400, 162.425, 162.450, 162.475, 162.500, 162.525
@@ -165,23 +167,40 @@ own **Save NOAA Settings** button (Settings' Save Settings never changes it):
   refreshed every Sunday (`scripts/update_nwr_stations.py`; a failed download keeps the old list).
 * **SAME Location Codes**: tick your county in *Stations near this gateway* (then Save NOAA Settings),
   or in *All stations by state* (then **Apply** there; it changes only the codes shown on that
-  page, so codes from other states stay). The field can also be typed using your county's six-digit SAME code. A code starting with
-  1-9 is part of a county (partial county alerting). A whole-county
+  page, so codes from other states stay). The field can also be typed (e.g. 029091). A code starting with
+  1-9 is part of a county (partial county alerting): 829091 = south Howell County. A whole-county
   code takes alerts for every part; a part code takes alerts for that part and the whole county.
 * **Scan now** measures all 7 channels (about 30 seconds); reload the Radio tab to see the signal
   table, strongest first, with the likely station for each. "use this" picks that channel: then
   **Save NOAA Settings**. With a station chosen, a scan only reports; the station does not change.
 * Every SAME message is decoded: all NWS event codes (https://www.weather.gov/nwr/eventcodes), the
   national EAS codes, and newer codes by their last letter (Warning, Watch, Emergency, Statement).
-  Alerts name their area (for example, "Tornado Warning for your county (south) until ...").
+  Alerts name their area ("Tornado Warning for Howell County, MO (south) until ...").
 * Changes apply within about 10 seconds; no restart. The Readiness card shows the station and
   "(auto)" or "(manual)".
-* Check: on the weekly test (normally Wednesday 11:00 to 12:00), alert subscribers receive
+* Check: when the local station sends its weekly test, alert subscribers receive
   "NOAA Weather Radio Weekly Test Received. This is only a NOAA test." for matching county codes,
   and the Readiness card's "last weekly test" updates. If not, try the next-strongest channel or move the antenna.
-* **"No station" (amber NOAA light)**: only static heard for 15 minutes; radio alerts will not
+* **"No station" (amber NOAA light)**: only static heard for 5 minutes; radio alerts will not
   arrive. Check the antenna (vertical, clear of metal) and its cable, listen with the Weather
   radio button, then **Scan now**. Admins get one notice, and another when the station is back.
+* **Damaged alert headers** (NOAA card: "Alert headers damaged by static"): static spoiled the
+  copies of an alert header so that no two matched. The receiver reads it anyway when it can
+  (comparing the copies character by character, or one complete copy that passes strict checks)
+  and sends the alert as usual. When it cannot, admins get "NOAA radio heard an alert it could not
+  read": check weather.gov or another weather radio, and the antenna. Damaged weekly tests are only
+  logged. Each one is in `journalctl -u guardianbridge-noaa` with the copies heard.
+* **"NOAA receiver audio stopped N times in the last hour"**: the dongle stopped sending audio
+  (or the decoder hung) for 30 seconds and the receiver restarted it each time. Reseat the
+  dongle, try another USB port or a powered hub, check the cable; `journalctl -u guardianbridge-noaa`
+  shows "No audio from the receiver".
+* **Audio figures**: `journalctl -u guardianbridge-noaa | grep "Audio last hour"` shows each
+  hour's level, clipping and headers heard. "Audio clipping" warnings mean the audio is too loud
+  and header tones may distort: set a lower `NOAA_SDR_GAIN`, check `NOAA_SDR_PPM`, or try another station.
+* **Urgent phone notifications**: a new life-threatening warning (`MESH_URGENT_ALERTS=critical`)
+  is preceded by "⚠️ URGENT: <event>. Details follow." on Meshtastic's alert port. Members who get
+  no urgent notification should update the Meshtastic app (Android 2.6.15 or later) and allow its
+  alert notifications in the phone's settings. The full alert arrives as an ordinary message either way.
 * **Listen live**: the **Weather radio** button (MAP header, next to Logout; MOP operator bar,
   next to Log Off) plays the station in the browser. Green = playing; amber = no audio, hover
   for why. After a reload click it again (browsers need a click before sound). It never affects
@@ -193,7 +212,7 @@ own **Save NOAA Settings** button (Settings' Save Settings never changes it):
 *The NOAA Weather Radio receiver card (MAP > Radio, last card).*
 
 ![NOAA light amber, No station](Images/v1.6/close-lights-nostation.png)
-*"No station": only static for 15 minutes. Check the antenna.*
+*"No station": only static for 5 minutes. Check the antenna.*
 
 ![Weather radio button playing](Images/v1.6/close-weather-radio.png)
 *Weather radio playing (green).*
@@ -277,24 +296,28 @@ Members share spare supplies, tools and help over the mesh; operators watch it i
 | `STOCK HAVE 13` | "I can help" with an open need: the requester gets your name to DM you |
 | `STOCK RENEW 12` (or `STOCK RENEW 12 2d`) | List your expired (or returned) offer, or expired need, again |
 
-* **Safety:** SOS, CLEAR, ACK, OK and HELP always work, also in stock mode. Stock messages
-  queue behind SOS traffic. Listings never show home addresses, phones or owners' names;
-  pickup notes go only to the person holding the reservation. Blocked members are left out.
+* **Safety:** SOS, CLEAR, ACK, OK, HELP, TIMER and BACK work in stock mode. Stock messages
+  queue behind SOS traffic. Member radio offer lists show a general pickup place without home
+  addresses, phone numbers, owner names or pickup notes. The holder receives the owner's name
+  and pickup notes after reserving. A member's `STOCK INFO` for a need shows the requester's
+  radio name and node ID so they can arrange help. Signed-in MAP/MOP operators can view listing details,
+  including names and notes. Blocked members are left out.
 * **Automatic:** the holder is reminded 30 minutes before a reservation ends; reservations
   not picked up and old listings expire by themselves; borrower and owner are told once when
   a borrowed item is overdue; picking up an item closes the member's matching request.
   Everyone involved is told.
 * **Operators:** MAP > Stock and MOP > **Stock** show the same live view (refreshes every 30 s):
   offers, reservations (amber when ending within 30 minutes), borrowed items (red when
-  overdue), open needs and the history of every change, with search, a filter and "Needs
+  overdue), open needs and recent history (90 days by default), with search, a filter and "Needs
   attention only". Mark picked up, cancel a reservation, mark returned, close a borrowed item
   as **not returned**, or remove an unsafe or misleading listing; the people involved are told
   by mesh and the action is in the audit log. The MOP status panel shows a one-line summary
   with overdue items and reservations ending soon. Admins (ADMIN tag) can also act from a
   radio, e.g. `STOCK REMOVE 12`.
-* **Settings:** MAP > Settings > Community Stock (on/off, hold time, listing times, borrow
-  days, stock-mode timeout, and words that may not be listed, e.g. `firearm, ammunition,
-  prescription`). Restart the dispatcher after changing them.
+* **Settings:** MAP > Settings > Community Stock controls on/off, hold time, listing times,
+  borrow days, stock-mode timeout and words that may not be listed. Turning Stock off takes
+  effect within about a minute and preserves listings for later. Restart the dispatcher after
+  changing the other stock settings.
 
 ![MAP Stock tab](Images/v1.6/close-stock.png)
 *MAP > Stock: an offer reserved for pickup and two open needs.*
@@ -447,7 +470,7 @@ sudo -u meshweather bash /opt/GuardianBridge/scripts/clear_all_data.sh --yes
 | Settings | MAP > Settings, or `/opt/GuardianBridge/.env` (restart `guardianbridge` after editing; NOAA receiver settings apply by themselves within 10 seconds) |
 | Web panels | Apache serves `/var/www/map.php` and `/var/www/mop.php`; updated pages take effect within 60 seconds, no restart |
 | Services | `guardianbridge` (dispatcher), `guardianbridge-noaa` (NOAA radio receiver) |
-| Scheduled jobs | `sudo crontab -u meshweather -l` (weather every 5 min, email every 5 min, USB backup 03:30; all run with `/opt/GuardianBridge/.venv/bin/python`) |
+| Scheduled jobs | `sudo crontab -u meshweather -l` (weather every 5 min, NWS alerts the minutes in between, email every 5 min, USB backup 03:30; all run with `/opt/GuardianBridge/.venv/bin/python`) |
 | Logs | `journalctl -u guardianbridge`, `journalctl -u guardianbridge-noaa`, `/opt/GuardianBridge/data/cron.log` |
 | NOAA receiver settings | MAP > Radio, last card: NOAA Weather Radio receiver (on/off, station, county SAME codes) |
 

@@ -24,12 +24,15 @@ import logging
 import os
 import re
 import time
+from functools import wraps
 from datetime import datetime, timedelta
 
 import gb_db
 import settings
 from . import core
-from .messaging import send_meshtastic_message
+from .messaging import NoticeRetries, send_meshtastic_message, send_once, transactional_sends
+
+_notices = NoticeRetries()
 
 PREFIX_STOCK = "\U0001F4E6"  # package
 OFFER_TYPES = ("share", "borrow", "service")
@@ -467,7 +470,7 @@ def reserve(sender, item_id, now_ts=None):
     now_ts = int(now_ts or _now())
     expires = now_ts + int(settings.STOCK_RESERVE_HOURS) * 3600
     blocked = _blocked_ids()
-    with gb_db._conn() as conn:
+    with transactional_sends(), gb_db._conn() as conn:
         item = _row(conn, item_id)
         if not item or item["kind"] != "offer" or item["owner_node_id"] in blocked:
             return False, f"#{item_id} is not on offer. See STOCK AVAILABLE."
@@ -488,7 +491,7 @@ def reserve(sender, item_id, now_ts=None):
             (int(item_id), sender, now_ts, expires),
         )
         _event(conn, item_id, sender, "reserved", f"until {expires}", now_ts)
-    _notify(item["owner_node_id"], f"#{item_id} {_short(item['description'])} reserved by {_name(sender)} until {_fmt_time(expires)}. They send STOCK CLAIM {item_id} at pickup.")
+        _notify(item["owner_node_id"], f"#{item_id} {_short(item['description'])} reserved by {_name(sender)} until {_fmt_time(expires)}. They send STOCK CLAIM {item_id} at pickup.")
     lines = [f"#{item_id} {_short(item['description'])} is reserved for you until {_fmt_time(expires)}.",
              f"Owner: {_name(item['owner_node_id'])}. Where: {item['location_label'] or 'ask the owner'}."]
     if item["notes"]:
@@ -497,6 +500,15 @@ def reserve(sender, item_id, now_ts=None):
     return True, lines
 
 
+def _atomic_stock_action(func):
+    @wraps(func)
+    def wrapped(*args, **kwargs):
+        with transactional_sends():
+            return func(*args, **kwargs)
+    return wrapped
+
+
+@_atomic_stock_action
 def claim(sender, item_id, by_admin=False, now_ts=None):
     gb_db.ensure_db()
     now_ts = int(now_ts or _now())
@@ -538,6 +550,7 @@ def _fulfil_needs(holder, offer, now_ts):
     return closed
 
 
+@_atomic_stock_action
 def mark_lost(sender, item_id, by_admin=False, now_ts=None):
     """Operator: a borrowed item was not returned (closes it; owner and borrower are told)."""
     gb_db.ensure_db()
@@ -562,7 +575,7 @@ def have(sender, item_id, now_ts=None):
     """A member can help with an open need: the requester is told who (once per helper)."""
     gb_db.ensure_db()
     now_ts = int(now_ts or _now())
-    with gb_db._conn() as conn:
+    with transactional_sends(), gb_db._conn() as conn:
         need = _row(conn, item_id)
         if not need or need["kind"] != "need" or need["status"] != "open" or need["owner_node_id"] in _blocked_ids():
             return False, f"#{item_id} is not an open request. See STOCK NEEDS."
@@ -573,8 +586,7 @@ def have(sender, item_id, now_ts=None):
         ).fetchone()
         if not already:
             _event(conn, item_id, sender, "help_offered", "", now_ts)
-    if not already:
-        _notify(need["owner_node_id"], f"{_name(sender)} can help with your request #{item_id} ({_short(need['description'], 28)}). DM them to arrange it.")
+            _notify(need["owner_node_id"], f"{_name(sender)} can help with your request #{item_id} ({_short(need['description'], 28)}). DM them to arrange it.")
     where = f" Where: {need['location_label']}." if need["location_label"] else ""
     return True, [f"Told {_name(need['owner_node_id'])} you can help with #{item_id} {_short(need['description'])}.{where} DM them to arrange it."]
 
@@ -610,7 +622,7 @@ def release(sender, item_id, by_admin=False, reason="released", now_ts=None):
     """Give up (or, for operators and expiry, cancel) a reservation: the item is available again."""
     gb_db.ensure_db()
     now_ts = int(now_ts or _now())
-    with gb_db._conn() as conn:
+    with transactional_sends(), gb_db._conn() as conn:
         item = _row(conn, item_id)
         res = _active_reservation(conn, item_id) if item else None
         if not item or not res or res["status"] != "active":
@@ -624,22 +636,23 @@ def release(sender, item_id, by_admin=False, reason="released", now_ts=None):
         column = "expired_at" if res_status == "expired" else "released_at"
         conn.execute(f"UPDATE stock_reservations SET status = ?, {column} = ? WHERE id = ?", (res_status, now_ts, res["id"]))
         _event(conn, item_id, sender, f"reservation_{reason}", "", now_ts)
-    holder = res["reserver_node_id"]
-    desc = _short(item["description"])
-    again = "It is available again." if new_status == "available" else "Its listing time is over."
-    if reason == "expired":
-        _notify(holder, f"Your reservation of #{item_id} {desc} expired. {again}")
-        _notify(item["owner_node_id"], f"Reservation of #{item_id} {desc} by {_name(holder)} expired. {again}")
-    elif by_admin:
-        _notify(holder, f"Your reservation of #{item_id} {desc} was cancelled by an operator.")
-        _notify(item["owner_node_id"], f"Reservation of #{item_id} {desc} was cancelled by an operator. {again}")
-    else:
-        _notify(item["owner_node_id"], f"{_name(holder)} released #{item_id} {desc}. {again}")
+        holder = res["reserver_node_id"]
+        desc = _short(item["description"])
+        again = "It is available again." if new_status == "available" else "Its listing time is over."
+        if reason == "expired":
+            _notify(holder, f"Your reservation of #{item_id} {desc} expired. {again}")
+            _notify(item["owner_node_id"], f"Reservation of #{item_id} {desc} by {_name(holder)} expired. {again}")
+        elif by_admin:
+            _notify(holder, f"Your reservation of #{item_id} {desc} was cancelled by an operator.")
+            _notify(item["owner_node_id"], f"Reservation of #{item_id} {desc} was cancelled by an operator. {again}")
+        else:
+            _notify(item["owner_node_id"], f"{_name(holder)} released #{item_id} {desc}. {again}")
     if new_status == "available":
         _notify_matching_needs(item_id)
     return True, [f"Reservation of #{item_id} {desc} released."]
 
 
+@_atomic_stock_action
 def mark_returned(sender, item_id, by_admin=False, now_ts=None):
     gb_db.ensure_db()
     now_ts = int(now_ts or _now())
@@ -660,6 +673,7 @@ def mark_returned(sender, item_id, by_admin=False, now_ts=None):
     return True, [f"#{item_id} {desc} marked returned. To lend it again: STOCK OFFER."]
 
 
+@_atomic_stock_action
 def remove(sender, item_id, by_admin=False, now_ts=None):
     gb_db.ensure_db()
     now_ts = int(now_ts or _now())
@@ -696,17 +710,47 @@ def _notify_matching_needs(offer_id, now_ts=None):
         return 0
     told = 0
     for need in list_items("need", ("open",), exclude_owner=offer["owner_node_id"]):
-        if not matches(need["description"], offer["description"]):
-            continue
-        with gb_db._conn() as conn:
-            cur = conn.execute(
-                "INSERT OR IGNORE INTO stock_matches (need_id, offer_id, notified_at) VALUES (?, ?, ?)", (need["id"], offer_id, now_ts)
-            )
-            if cur.rowcount != 1:
-                continue
-        _notify(need["owner_node_id"], f"Offer for your request #{need['id']} ({_short(need['description'], 24)}): {_offer_line(offer)}. Reserve: STOCK RESERVE {offer_id}")
-        told += 1
+        if matches(need["description"], offer["description"]) and _notify_match(need, offer, now_ts):
+            told += 1
     return told
+
+
+def _match_notified(need_id, offer_id):
+    with gb_db._conn() as conn:
+        return conn.execute("SELECT 1 FROM stock_matches WHERE need_id = ? AND offer_id = ?", (need_id, offer_id)).fetchone() is not None
+
+
+def _notify_match(need, offer, now_ts):
+    """Tell a need's owner about a matching offer, marked as notified in the same transaction as
+    the saved message. Not saved: sent from memory, and the minute check
+    (_retry_unsaved_matches) sends it again until it is saved, also after a restart."""
+    if _match_notified(need["id"], offer["id"]):
+        return False
+    text = f"Offer for your request #{need['id']} ({_short(need['description'], 24)}): {_offer_line(offer)}. Reserve: STOCK RESERVE {offer['id']}"
+
+    def record():
+        with gb_db._conn() as conn:
+            conn.execute("INSERT OR IGNORE INTO stock_matches (need_id, offer_id, notified_at) VALUES (?, ?, ?)",
+                         (need["id"], offer["id"], now_ts))
+    key = ("match", need["id"], offer["id"])
+    if not _notices.ready(key, now_ts):
+        return False
+    send_once(key, _notices, lambda: _notify(need["owner_node_id"], text), record, now_ts)
+    return True
+
+
+def _retry_unsaved_matches(now_ts):
+    """Retry unrecorded matches, limited to three offers for each need."""
+    offers = list_items("offer", ("available",))
+    if not offers:
+        return
+    needs = list_items("need", ("open",))
+    for need in needs:
+        matching = [offer for offer in offers if need["owner_node_id"] != offer["owner_node_id"]
+                    and matches(need["description"], offer["description"])]
+        for offer in matching[:3]:
+            if not _match_notified(need["id"], offer["id"]):
+                _notify_match(need, offer, now_ts)
 
 
 def publish_offer(sender, draft):
@@ -740,12 +784,9 @@ def publish_need(sender, draft):
     lines = [f"Request #{item_id} {_short(description)} posted until {_fmt_time(until)}. You will be told when a match is offered."]
     found = _matching_offers(description, sender)[:3]
     if found:
-        lines.append("On offer now:")
-        lines += [_offer_line(o) for o in found]
-        lines.append("Reserve: STOCK RESERVE n")
-        with gb_db._conn() as conn:
-            conn.executemany("INSERT OR IGNORE INTO stock_matches (need_id, offer_id, notified_at) VALUES (?, ?, ?)",
-                             [(item_id, o["id"], _now()) for o in found])
+        for offer in found:
+            _notify_match(get_item(item_id), offer, _now())
+        lines.append(f"Found {len(found)} matching offer(s); details sent separately.")
     lines.append(f"Got it or no longer needed: STOCK REMOVE {item_id}")
     return lines
 
@@ -857,7 +898,7 @@ def _one_line(sender, kind, fields):
 
 # --- entry point -------------------------------------------------------------------
 
-def cmd_stock(sender, args):
+def _cmd_stock(sender, args):
     """Handler for STOCK ... (and stock-mode input, which messaging marks with '>')."""
     if not enabled():
         return None  # turned off: like any unknown word, no answer
@@ -933,6 +974,14 @@ def cmd_stock(sender, args):
     return _reply("Not a stock command. " + MENU)
 
 
+def cmd_stock(sender, args):
+    try:
+        return _cmd_stock(sender, args)
+    except Exception as e:
+        logging.error(f"Stock action could not be saved: {e}")
+        return _reply("That stock change could not be saved. Please try again.")
+
+
 def _owns_or_holds(sender, item_id):
     item = get_item(item_id)
     if not item:
@@ -948,7 +997,10 @@ def admin_action(op, item_id, actor):
         return False, "community stock is turned off"
     if op not in funcs:
         return False, f"unknown stock action {op!r}"
-    ok, message = funcs[op](f"MAP:{actor}", int(item_id), by_admin=True)
+    # The change and its notices are saved together (one transaction): if a notice cannot be
+    # saved, nothing changed and the command job's retry does it all again.
+    with transactional_sends():
+        ok, message = funcs[op](f"MAP:{actor}", int(item_id), by_admin=True)
     return ok, " ".join(message) if isinstance(message, list) else message
 
 
@@ -982,6 +1034,27 @@ def prune_history(conn, now_ts):
         logging.info(f"Stock: removed {len(ids)} finished listing(s) older than {days} days.")
     return len(ids)
 
+def _expire_listing(item, now_ts):
+    """Mark a listing expired and tell its owner, in one transaction: the notice is saved with
+    the status change, so neither can happen without the other. If the database cannot do that,
+    the listing stays as it is and the next run tries again."""
+    if item["kind"] == "offer":
+        text = f"Your offer #{item['id']} {_short(item['description'])} expired unreserved. List it again: STOCK OFFER"
+    else:
+        text = f"Your request #{item['id']} {_short(item['description'])} expired. Still need it? STOCK NEED"
+    try:
+        with transactional_sends():
+            with gb_db._conn() as conn:
+                cur = conn.execute("UPDATE stock_items SET status = 'expired', updated_at = ? WHERE id = ? AND status = ?",
+                                   (now_ts, item["id"], item["status"]))
+                if cur.rowcount != 1:
+                    return   # changed meanwhile (reserved, removed): nothing to expire
+                _event(conn, item["id"], "system", "expired", "", now_ts)
+            _notify(item["owner_node_id"], text)
+    except Exception as e:
+        logging.error(f"Stock: could not expire #{item['id']} yet ({e}); trying again next minute.")
+
+
 def run_stock_tasks(now=None):
     """Expire reservations and listings, and forget idle stock-mode sessions (every minute).
     Also picks up the MAP on/off switch."""
@@ -995,16 +1068,22 @@ def run_stock_tasks(now=None):
             "SELECT stock_item_id FROM stock_reservations WHERE status = 'active' AND expires_at <= ?", (now_ts,)
         ).fetchall()]
     for item_id in due:
-        release("system", item_id, by_admin=True, reason="expired", now_ts=now_ts)
+        try:
+            release("system", item_id, by_admin=True, reason="expired", now_ts=now_ts)
+        except Exception as e:
+            logging.error(f"Stock: could not expire reservation #{item_id} yet ({e}); trying again next minute.")
     with gb_db._conn() as conn:
         listings = [dict(r) for r in conn.execute(
             "SELECT * FROM stock_items WHERE status IN ('available', 'open') AND available_until IS NOT NULL AND available_until <= ?",
             (now_ts,),
         ).fetchall()]
-        for item in listings:
-            conn.execute("UPDATE stock_items SET status = 'expired', updated_at = ? WHERE id = ? AND status = ?",
-                         (now_ts, item["id"], item["status"]))
-            _event(conn, item["id"], "system", "expired", "", now_ts)
+    for item in listings:
+        _expire_listing(item, now_ts)
+    try:
+        _retry_unsaved_matches(now_ts)
+    except Exception as e:
+        logging.error(f"Stock: could not check for unsent match notices ({e}).")
+    with gb_db._conn() as conn:
         conn.execute("DELETE FROM stock_sessions WHERE mode_until < ?", (now_ts - 3600,))
         prune_history(conn, now_ts)
         reminders = [dict(r) for r in conn.execute(
@@ -1013,25 +1092,35 @@ def run_stock_tasks(now=None):
             "AND r.expires_at - r.reserved_at >= 3600",
             (now_ts, RESERVATION_REMINDER_SECONDS, now_ts),
         ).fetchall()]
-        for res in reminders:
-            conn.execute("UPDATE stock_reservations SET reminded_at = ? WHERE id = ?", (now_ts, res["id"]))
         overdue = [dict(r) for r in conn.execute(
             "SELECT i.*, r.reserver_node_id FROM stock_items i JOIN stock_reservations r ON r.stock_item_id = i.id AND r.status = 'claimed' "
             "WHERE i.status = 'claimed' AND i.offer_type = 'borrow' AND i.return_by IS NOT NULL AND i.return_by <= ? "
             "AND i.overdue_notified_at IS NULL",
             (now_ts,),
         ).fetchall()]
-        for item in overdue:
-            conn.execute("UPDATE stock_items SET overdue_notified_at = ? WHERE id = ?", (now_ts, item["id"]))
-            _event(conn, item["id"], "system", "overdue", "", now_ts)
+    # Reminders and overdue notices: each sent, then marked once saved for delivery, so a
+    # failure part-way leaves the rest (and an unsaved one) to the next run.
+    # Each notice is saved together with its mark (messaging.send_once): never lost, never
+    # skipped because another one failed.
     for res in reminders:
-        _notify(res["reserver_node_id"], f"Reminder: your hold on #{res['stock_item_id']} {_short(res['description'])} ends at {_fmt_time(res['expires_at'])}. "
-                f"At pickup send STOCK CLAIM {res['stock_item_id']}, or STOCK RELEASE {res['stock_item_id']}.")
+        def mark_reminded(res=res):
+            with gb_db._conn() as conn:
+                conn.execute("UPDATE stock_reservations SET reminded_at = ? WHERE id = ? AND reminded_at IS NULL", (now_ts, res["id"]))
+
+        send_once(("stock_reminder", res["id"]), _notices,
+                  lambda res=res: _notify(res["reserver_node_id"], f"Reminder: your hold on #{res['stock_item_id']} {_short(res['description'])} ends at {_fmt_time(res['expires_at'])}. "
+                                          f"At pickup send STOCK CLAIM {res['stock_item_id']}, or STOCK RELEASE {res['stock_item_id']}."),
+                  mark_reminded, now_ts)
     for item in overdue:
-        _notify(item["reserver_node_id"], f"#{item['id']} {_short(item['description'])} was due back {_fmt_time(item['return_by'])}. Please return it; then either of you sends STOCK RETURN {item['id']}.")
-        _notify(item["owner_node_id"], f"#{item['id']} {_short(item['description'])} lent to {_name(item['reserver_node_id'])} is overdue. When it is back: STOCK RETURN {item['id']}.")
-    for item in listings:
-        if item["kind"] == "offer":
-            _notify(item["owner_node_id"], f"Your offer #{item['id']} {_short(item['description'])} expired unreserved. List it again: STOCK OFFER")
-        else:
-            _notify(item["owner_node_id"], f"Your request #{item['id']} {_short(item['description'])} expired. Still need it? STOCK NEED")
+        def tell_overdue(item=item):
+            _notify(item["reserver_node_id"], f"#{item['id']} {_short(item['description'])} was due back {_fmt_time(item['return_by'])}. Please return it; then either of you sends STOCK RETURN {item['id']}.")
+            _notify(item["owner_node_id"], f"#{item['id']} {_short(item['description'])} lent to {_name(item['reserver_node_id'])} is overdue. When it is back: STOCK RETURN {item['id']}.")
+
+        def mark_overdue(item=item):
+            with gb_db._conn() as conn:
+                cur = conn.execute("UPDATE stock_items SET overdue_notified_at = ? WHERE id = ? AND overdue_notified_at IS NULL",
+                                   (now_ts, item["id"]))
+                if cur.rowcount == 1:
+                    _event(conn, item["id"], "system", "overdue", "", now_ts)
+
+        send_once(("stock_overdue", item["id"]), _notices, tell_overdue, mark_overdue, now_ts)

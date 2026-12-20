@@ -117,7 +117,8 @@
     function render(a) {
         const sev = String(a.severity || '').toLowerCase();
         const level = (sev === 'extreme' || sev === 'severe') ? 'bad' : (sev === 'moderate' ? 'warn' : '');
-        const sub = [a.source === 'NWS' ? 'National Weather Service' : 'NOAA Weather Radio', a.sender].filter(Boolean).join(' · ');
+        const origin = { NWS: 'National Weather Service', FEMA: 'Local emergency officials (FEMA IPAWS)' }[a.source] || 'NOAA Weather Radio';
+        const sub = [origin, a.sender].filter(Boolean).join(' · ');
         const { body, btn } = frame(a.event || 'Weather alert', sub, level);
 
         const chips = el('div', 'gbwx-chips');
@@ -156,7 +157,7 @@
                 'Received by the NOAA Weather Radio receiver. Radio (SAME) alerts carry only the event, area and times; ' +
                 'the full text appears here when the gateway has internet and the National Weather Service lists the alert. ' +
                 'Press Weather radio to hear the broadcast.'));
-        } else if (!what && !todo) {
+        } else if (!what && !todo && a.source === 'NWS') {
             body.append(el('div', 'gbwx-note',
                 'The National Weather Service sent no further text for this alert, or it was fetched before the gateway kept the full text (it appears at the next weather update, within 5 minutes).'));
         }

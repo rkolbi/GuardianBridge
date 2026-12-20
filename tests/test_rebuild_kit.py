@@ -39,8 +39,8 @@ class RebuildKitTests(unittest.TestCase):
         (sysd / "other.service").write_text("[Service]")
         (self.dir / "logrotate").write_text("x")
         self.args = dict(base_dir=base, www_dir=www, systemd_dir=sysd,
-                         system_files={"system/logrotate.guardianbridge": self.dir / "logrotate",
-                                       "system/apache-000-default.conf": self.dir / "missing.conf"},
+                         system_files={"system/logrotate.guardianbridge": self.dir / "logrotate"},
+                         apache_sites_dir=self.dir / "sites-enabled",
                          commands={"system/crontab.meshweather": [sys.executable, "-c", "print('*/5 * * * * job')"],
                                    "system/pip-freeze.txt": [sys.executable, "-c", "print('esptool==5.7.0')"]})
         self.target = self.dir / "rebuild_kit_20261211.tar.gz"
@@ -61,9 +61,31 @@ class RebuildKitTests(unittest.TestCase):
         joined = "\n".join(names)
         for secret_or_bulk in (".env", "guardianbridge.db", "AutoBackUp", ".venv", "__pycache__", "map-tiles", "bp_log", "other.service", ".flock"):
             self.assertNotIn(secret_or_bulk, joined)  # secrets and member data travel separately; others' files never
-        self.assertEqual(missing, ["system/apache-000-default.conf"])
-        self.assertIn("Missing (collect by hand):\n  system/apache-000-default.conf", manifest)
+        self.assertEqual(missing, ["system/apache-site.conf"])
+        self.assertIn("Missing (collect by hand):\n  system/apache-site.conf", manifest)
         self.assertIn("# ACL of data/", perms)
+
+    def test_kit_captures_installer_apache_site(self):
+        sites = self.args["apache_sites_dir"]
+        sites.mkdir()
+        available = self.dir / "sites-available"
+        available.mkdir()
+        (available / "guardianbridge.conf").write_text("DocumentRoot /var/www\n")
+        (sites / "guardianbridge.conf").symlink_to(available / "guardianbridge.conf")
+        (sites / "000-default.conf").write_text("DocumentRoot /var/www/html\n")
+        included, missing = cb.build_rebuild_kit(self.target, **self.args)
+        self.assertIn("system/apache-site.conf", included)
+        self.assertEqual(missing, [])
+        with tarfile.open(self.target) as tar:
+            self.assertEqual(tar.extractfile("system/apache-site.conf").read(), b"DocumentRoot /var/www\n")
+
+    def test_kit_captures_legacy_apache_site(self):
+        sites = self.args["apache_sites_dir"]
+        sites.mkdir()
+        (sites / "000-default.conf").write_text("DocumentRoot /var/www\n")
+        included, missing = cb.build_rebuild_kit(self.target, **self.args)
+        self.assertIn("system/apache-site.conf", included)
+        self.assertEqual(missing, [])
 
     def test_drill_and_kit_agree_on_required_files(self):
         self.assertEqual(cb.KIT_REQUIRED, drill.KIT_REQUIRED)

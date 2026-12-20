@@ -116,6 +116,14 @@
                     const humidityLabel = escapeHTML(String(weather.humidity ?? 'N/A'));
                     const updatedLabel = escapeHTML(String(weather.last_update || 'n/a'));
                     const forecastSummary = escapeHTML(String(weather.forecast_summary || 'No forecast data available.'));
+                    const sunMoon = Array.isArray(weather.sun_moon) ? weather.sun_moon : [];
+                    const smLine = (kind) => sunMoon.filter((i) => String(i[0]).startsWith(kind)).map((i) => escapeHTML(`${i[0]} ${i[1]}`)).join(' &middot; ');
+                    const sunMoonHtml = sunMoon.length ? `
+                        <div class="mt-4" id="weather-sun-moon">
+                            <h3 class="font-semibold text-lg text-amber-300">Sun &amp; Moon Today</h3>
+                            <p class="text-slate-300 mt-1">&#9728;&#65038; ${smLine('Sun')}</p>
+                            <p class="text-slate-300">&#9790; ${smLine('Moon') || 'No moonrise or moonset today'}</p>
+                        </div>` : '';
                     const activeList = Array.isArray(weather.active_alerts) ? weather.active_alerts : null;
                     const wxItems = data.weather_alerts_active && Array.isArray(data.weather_alerts_active.alerts) ? data.weather_alerts_active.alerts : null;
                     // Each alert opens its full text (wx_alert_popup.js).
@@ -134,7 +142,7 @@
                         <div class="mt-4">
                             <h3 class="font-semibold text-lg text-cyan-400">Forecast</h3>
                             <p class="text-slate-300 mt-1">${forecastSummary}</p>
-                        </div>
+                        </div>${sunMoonHtml}
                         <div class="mt-4">
                             <h3 class="font-semibold text-lg text-yellow-400">Active Weather Alerts</h3>
                             <p class="text-slate-300 mt-1">${alertSummary}</p>

@@ -33,6 +33,7 @@ from datetime import datetime, timedelta, timezone
 import noaa_audio
 import nwr_stations
 import settings
+from same_codes import location_matches  # noqa: F401 (shared with fema_alerts.py)
 
 # NOAA Weather Radio channels (MHz).
 NWR_FREQUENCIES = (162.400, 162.425, 162.450, 162.475, 162.500, 162.525, 162.550)
@@ -48,6 +49,40 @@ DUPLICATE_WINDOW_SECONDS = 15 * 60  # SAME headers are transmitted 3 times
 ABSENT_POLL_SECONDS = 30
 RESTART_BACKOFF_SECONDS = (5, 15, 30, 60, 120)
 RESCAN_INTERVAL_SECONDS = 6 * 3600
+AUDIO_STALL_SECONDS = 30   # no audio reaching the decoder this long: restart the pipeline
+AUDIO_STALLS_KEPT = 10     # recent stall times kept in the status file (the dispatcher warns admins)
+AUDIO_REPORT_SECONDS = 3600   # the audio summary line (level, clipping, headers) in the log
+AUDIO_CLIPPING_WARN = 1.0     # percent of samples clipped over an hour: warn (header tones distort)
+
+
+class AudioHealth:
+    """An hour of audio figures: level and clipping from the signal monitor's samples (one a minute),
+    and how many header copies, decoded headers and damaged headers were heard."""
+
+    def __init__(self, clock=time.monotonic):
+        self._clock = clock
+        self.reset()
+
+    def reset(self):
+        self.started = self._clock()
+        self.levels, self.clipping = [], []
+        self.copies = self.headers = self.damaged = 0
+
+    def add_level(self, dbfs, clipped):
+        if dbfs is not None:
+            self.levels.append(dbfs)
+            self.clipping.append(clipped or 0.0)
+
+    def due(self):
+        return self._clock() - self.started >= AUDIO_REPORT_SECONDS
+
+    def summary(self):
+        s = {"copies": self.copies, "headers": self.headers, "damaged": self.damaged, "samples": len(self.levels)}
+        if self.levels:
+            s.update(level_dbfs=round(sum(self.levels) / len(self.levels), 1), level_min=min(self.levels),
+                     level_max=max(self.levels), clipped_percent=round(sum(self.clipping) / len(self.clipping), 3),
+                     clipped_max=max(self.clipping))
+        return s
 
 # Every NWR-SAME event code (https://www.weather.gov/nwr/eventcodes) plus the national EAS codes
 # (47 CFR 11.31). Codes the NWS adds later are still decoded and named by their last letter.
@@ -173,33 +208,6 @@ def _parse_issue_time(jjjhhmm, now):
     return min(candidates, key=lambda dt: abs((dt - now).total_seconds())) if candidates else now
 
 
-def location_matches(locations, fips_codes):
-    """True if any SAME location matches the configured codes (blank config = accept all).
-
-    Codes are PSSCCC (https://www.weather.gov/nwr/sameenz): P = part of the county (0 = all or
-    unspecified, 1-9 = northwest ... southeast), SS = state FIPS, CCC = county (000 = whole state);
-    000000 = the whole country. A configured code with P = 0 takes alerts for any part of that
-    county; one with P = 1-9 takes alerts for that part and for the whole county.
-    """
-    wanted = [str(c).strip() for c in (fips_codes or []) if str(c).strip()]
-    if not wanted:
-        return True
-    wanted = [w.zfill(6) if len(w) <= 6 else w[-6:] for w in wanted]
-    for loc in locations:
-        loc = str(loc).zfill(6)
-        if loc == "000000":
-            return True
-        part, state, county = loc[0], loc[1:3], loc[3:]
-        for w in wanted:
-            if w[1:3] != state:
-                continue
-            if county == "000":
-                return True  # statewide alert for our state
-            if w[3:] == county and (w[0] == "0" or part == "0" or part == w[0]):
-                return True
-    return False
-
-
 def make_alert(header):
     """Convert a parsed header into the alert format the dispatcher uses."""
     try:
@@ -225,13 +233,90 @@ def make_alert(header):
     }
 
 
+# --- damaged headers ---------------------------------------------------------------
+# A header is sent 3 times, about a second apart. multimon-ng reports it ("EAS: ...") only when
+# two copies match exactly, so one flipped bit in two copies, or a copy cut off by static, lost
+# the alert without a trace (tested 2026-12-19 with synthesized headers). With -v 1 it also prints
+# every copy it heard ("EAS (part): ..."); a set with no matching pair is worked out here.
+PART_PREFIX = "EAS (part):"
+HEADER_SET_GAP_SECONDS = 6      # copies come ~1 s apart; this long without one ends the set
+SINGLE_COPY_MAX_AGE_HOURS = 6   # a lone copy's issue time must be this close to now
+# A whole header, as sent: the sender (callsign) field is always 8 characters, padded with spaces
+# when shorter ("WXL57   "); nothing else may contain a space.
+_SAME_SHAPE = re.compile(r"^ZCZC-[A-Z]{3}-[A-Z]{3}-\d{6}(?:-\d{6})*\+\d{4}-\d{7}-[A-Z0-9/ ]{8}-$")
+_STATE_FIPS = {f"{n:02d}" for n in list(range(1, 57)) + list(range(60, 79))}
+
+
+def vote_header(copies):
+    """Character-by-character vote across the copies (what EAS decoders are meant to do): each
+    character needs at least 2 copies agreeing and no tie. None when any character has none."""
+    usable = [c for c in copies if c.startswith("ZCZC")]
+    if len(usable) < 2:
+        return None
+    out = []
+    for i in range(max(len(c) for c in usable)):
+        counts = {}
+        for c in usable:
+            if i < len(c):
+                counts[c[i]] = counts.get(c[i], 0) + 1
+        ranked = sorted(counts.values(), reverse=True)
+        if not ranked or ranked[0] < 2 or (len(ranked) > 1 and ranked[1] == ranked[0]):
+            return None
+        out.append(max(counts, key=counts.get))
+    return "".join(out)
+
+
+def header_is_sane(header, now=None):
+    """Strict checks for a header not confirmed by a matching copy: every field must be one a real
+    header can have, so a damaged copy is not taken for something else."""
+    now = now or datetime.now(timezone.utc)
+    raw = header.get("raw", "")
+    if not _SAME_SHAPE.match(raw) or not header.get("sender"):
+        return False   # cut off (a short sender field) or a character no header has
+    if header.get("originator") not in ORIGINATORS or header.get("event_code") not in EVENT_NAMES:
+        return False
+    for loc in header.get("locations", []):
+        if not (len(loc) == 6 and loc.isdigit() and (loc == "000000" or loc[1:3] in _STATE_FIPS)):
+            return False
+    purge = raw.split("+", 1)[1][:4] if "+" in raw else ""
+    if not (purge.isdigit() and purge[2:] in ("00", "15", "30", "45") and purge != "0000"):
+        return False
+    try:
+        issued = datetime.fromisoformat(header["issued"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return abs((issued - now).total_seconds()) <= SINGLE_COPY_MAX_AGE_HOURS * 3600
+
+
+def recover_header(copies, fips_codes=None, now=None):
+    """(header, how) from copies that did not match, or (None, None). The vote first; failing
+    that, a single complete copy that passes header_is_sane (one for our area first)."""
+    now = now or datetime.now(timezone.utc)
+    voted = vote_header(copies)
+    header = parse_same_header(voted, now) if voted else None
+    if header and header_is_sane(header, now):
+        return header, "comparing the copies character by character"
+    candidates = [h for h in (parse_same_header(c, now) for c in dict.fromkeys(copies)) if h and header_is_sane(h, now)]
+    candidates.sort(key=lambda h: not location_matches(h["locations"], fips_codes))
+    if candidates:
+        return candidates[0], "one complete copy"
+    return None, None
+
+
 # --- files --------------------------------------------------------------------------
 
 def _write_json(path, data):
     tmp = f"{path}.tmp.{os.getpid()}"
-    with open(tmp, "w") as f:
-        json.dump(data, f, indent=2)
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "w") as f:
+            json.dump(data, f, indent=2)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)   # a failed write leaves no half-written file behind
+        except OSError:
+            pass
+        raise
 
 
 def _read_json(path, default):
@@ -243,30 +328,72 @@ def _read_json(path, default):
 
 
 class AlertStore:
-    """Keeps the active SAME alerts file current (adds new alerts, drops expired ones)."""
+    """Keeps the active SAME alerts file current (adds new alerts, drops expired ones).
+
+    A heard alert is never dropped because the file could not be written (disk full, a read-only
+    remount, permissions): it is kept in memory and the write is tried again every few seconds
+    (flush(), from the listening loop) until it succeeds."""
+
+    RETRY_SECONDS = 5
 
     def __init__(self, path):
         self.path = path
         self.alerts = [a for a in _read_json(path, []) if isinstance(a, dict)]
+        self.unsaved = False
+        self._next_try = 0.0
         self.prune()
 
     def prune(self, now=None):
         now = now or datetime.now(timezone.utc)
         before = len(self.alerts)
         self.alerts = [a for a in self.alerts if _not_expired(a, now)]
-        if len(self.alerts) != before or not os.path.exists(self.path):
+        if len(self.alerts) != before or not os.path.exists(self.path) or self.unsaved:
             self.save()
 
     def add(self, alert):
         if any(a.get("id") == alert["id"] for a in self.alerts):
             return False
-        updated = self.alerts + [alert]
-        _write_json(self.path, updated)
-        self.alerts = updated
+        self.alerts = self.alerts + [alert]
+        self.save()
         return True
 
     def save(self):
-        _write_json(self.path, self.alerts)
+        try:
+            _write_json(self.path, self.alerts)
+        except (OSError, TypeError, ValueError) as e:
+            if not self.unsaved:
+                logging.error(f"Could not write the NOAA alerts file ({e}); keeping the alert(s) and "
+                              f"trying again every {self.RETRY_SECONDS} s.")
+            self.unsaved = True
+            self._next_try = time.monotonic() + self.RETRY_SECONDS
+            return False
+        if self.unsaved:
+            logging.warning("NOAA alerts file written after earlier failures; the alert(s) go out now.")
+        self.unsaved = False
+        return True
+
+    def flush(self):
+        """Try again to write alerts a failed write left only in memory."""
+        if self.unsaved and time.monotonic() >= self._next_try:
+            self.save()
+
+
+EXPIRED_ON_ARRIVAL_KEEP_MINUTES = 30
+
+
+def _keep_if_expired_on_arrival(alert, now=None):
+    """An alert heard just now can only look expired when a clock is wrong (this computer's, e.g.
+    after a power cut with no internet to set it, or the station's). It was really broadcast now,
+    so it must still go out: keep it active for a while from now, and say why in the log."""
+    now = now or datetime.now(timezone.utc)
+    if _not_expired(alert, now):
+        return False
+    logging.warning(f"NOAA alert heard now but its own end time has passed ({alert.get('expires')}): "
+                    "this computer's clock or the station's may be wrong. Sending it anyway; "
+                    "check the clock (timedatectl).")
+    alert["expires_as_sent"] = alert.get("expires")
+    alert["expires"] = (now + timedelta(minutes=EXPIRED_ON_ARRIVAL_KEEP_MINUTES)).isoformat()
+    return True
 
 
 def _not_expired(alert, now):
@@ -328,11 +455,6 @@ def scan_channels(config=None, timeout=90):
         logging.error(f"Station scan failed: {e}")
         return {}
     return channel_powers(result.stdout)
-
-
-def scan_for_station(timeout=90):
-    """Measure the 7 NOAA channels with rtl_power and return the strongest frequency (MHz)."""
-    return best_channel(scan_channels(timeout=timeout))
 
 
 def channel_powers(rtl_power_csv):
@@ -487,7 +609,8 @@ def build_pipeline(freq_mhz, config=None):
     if config["ppm"]:
         rtl += ["-p", str(config["ppm"])]
     rtl.append("-")
-    decoder = ["multimon-ng", "-t", "raw", "-a", "EAS", "-q", "-"]
+    # -v 1: also print every copy of a header ("EAS (part): ..."), for Receiver.finish_header_set.
+    decoder = ["multimon-ng", "-t", "raw", "-a", "EAS", "-q", "-v", "1", "-"]
     return rtl, decoder
 
 
@@ -508,11 +631,31 @@ class Receiver:
         self.audio = None  # noaa_audio.AudioTap while live listening is available
         # Is a station heard at all, or only static (antenna down)? None = not checked.
         self.signal = noaa_audio.SignalMonitor() if getattr(settings, "NOAA_SIGNAL_CHECK", True) else None
+        self.copies = []          # copies of the header being sent now ("EAS (part)" lines)
+        self.copies_started = self.copies_at = 0.0
+        self.confirmed_at = 0.0   # when multimon-ng last reported a matching pair
+        self.audio_health = AudioHealth()
+        self._levels_seen = 0
 
-    def handle_line(self, line, now=None):
+    def handle_line(self, line, now=None, recovered=False):
+        line = line or ""
+        if PART_PREFIX in line:
+            copy = line.split(PART_PREFIX, 1)[1].strip()
+            if copy.startswith("ZCZC"):
+                ts = time.time()
+                if not self.copies:
+                    self.copies_started = ts
+                self.copies.append(copy[:300])
+                if getattr(self, "audio_health", None) is not None:
+                    self.audio_health.copies += 1
+                self.copies_at = ts
+            return None
         header = parse_same_header(line, now)
         if not header:
             return None
+        self.confirmed_at = time.time()
+        if getattr(self, "audio_health", None) is not None and not recovered:
+            self.audio_health.headers += 1   # decoded by multimon-ng (a matching pair)
         ts = time.time()
         self.recent = {k: v for k, v in self.recent.items() if ts - v < DUPLICATE_WINDOW_SECONDS}
         if header["raw"] in self.recent:
@@ -528,11 +671,83 @@ class Receiver:
             logging.info(f"Ignoring {header['event']} for other areas: {describe_locations(header['locations'])}")
             return None
         alert = make_alert(header)
+        _keep_if_expired_on_arrival(alert)
         if self.store.add(alert):
             logging.warning(f"NOAA alert received: {alert['headline']}")
         # Only suppress repeated transmissions after a successful durable write.
         self.recent[header["raw"]] = ts
         return alert
+
+    def finish_header_set(self, force=False):
+        """When a set of copies is over: nothing if multimon-ng matched a pair; else log it, record
+        it in the status file (the dispatcher tells the admins when it cannot be read) and pass on
+        whatever recover_header() can work out. Returns the alert, if any."""
+        if not self.copies or (not force and time.time() - self.copies_at < HEADER_SET_GAP_SECONDS):
+            return None
+        copies, self.copies = self.copies, []
+        if self.confirmed_at >= self.copies_started - 1:
+            return None   # the normal case: a matching pair was reported
+        header, how = recover_header(copies, self.fips_codes)
+        record = {"at": datetime.now(timezone.utc).isoformat(), "copies": [c[:80] for c in copies[:5]],
+                  "recovered": header["raw"] if header else None, "how": how}
+        self.status.update(damaged_header=record,
+                           damaged_headers=int(self.status.data.get("damaged_headers") or 0) + 1)
+        if getattr(self, "audio_health", None) is not None:
+            self.audio_health.damaged += 1
+        if not header:
+            logging.error(f"NOAA alert header heard but too damaged to read ({len(copies)} "
+                          f"cop{'y' if len(copies) == 1 else 'ies'}): {' | '.join(record['copies'])}")
+            return None
+        logging.warning(f"NOAA alert header was damaged ({len(copies)} cop{'y' if len(copies) == 1 else 'ies'}, "
+                        f"no matching pair); read by {how}: {header['raw']}")
+        return self.handle_line("EAS: " + header["raw"], recovered=True)
+
+    def note_audio_level(self):
+        """Take the signal monitor's newest level reading into the hour's figures (and the status
+        file, written with the next heartbeat); once an hour, log and record the summary.
+        Figures only: a failure here never disturbs listening."""
+        try:
+            self._note_audio_level()
+        except Exception as e:
+            logging.error(f"Audio figures failed: {e}")
+
+    def _note_audio_level(self):
+        health = getattr(self, "audio_health", None)
+        if health is None:
+            return
+        taken = getattr(self.signal, "levels_taken", None)
+        if isinstance(taken, int) and taken != self._levels_seen:
+            self._levels_seen = taken
+            health.add_level(self.signal.level_dbfs, self.signal.clipped_percent)
+            self.status.data["audio_dbfs"] = self.signal.level_dbfs
+            self.status.data["audio_clipped_percent"] = self.signal.clipped_percent
+        if health.due():
+            self.report_audio_health()
+
+    def report_audio_health(self):
+        s = self.audio_health.summary()
+        self.audio_health.reset()
+        heard = (f"header copies {s['copies']}, decoded headers {s['headers']}, damaged {s['damaged']}")
+        if s.get("level_dbfs") is None:
+            logging.info(f"Audio last hour: no level readings; {heard}.")
+        else:
+            logging.info(f"Audio last hour: level {s['level_dbfs']} dBFS ({s['level_min']} to {s['level_max']}), "
+                         f"clipping {s['clipped_percent']:.2f}% (max {s['clipped_max']:.2f}%); {heard}.")
+        clipping = (s.get("clipped_percent") or 0) >= AUDIO_CLIPPING_WARN
+        if clipping:
+            logging.warning(f"Audio clipping {s['clipped_percent']:.1f}% over the last hour: distorted audio can damage "
+                            "alert header tones. Listen with the Weather radio button; check the antenna, "
+                            "the frequency correction (NOAA_SDR_PPM) or try another station.")
+        self.status.update(audio_hour=dict(s, at=datetime.now(timezone.utc).isoformat()), audio_clipping=clipping)
+
+    def record_stall(self, frequency):
+        """No audio reached the decoder for AUDIO_STALL_SECONDS: log it and keep the time (the
+        dispatcher tells the admins when it keeps happening). The caller restarts the pipeline."""
+        logging.warning(f"No audio from the receiver on {channel_label(frequency)} for {AUDIO_STALL_SECONDS} s "
+                        "(dongle or decoder stuck); restarting it.")
+        stalls = [t for t in (self.status.data.get("audio_stalls") or []) if isinstance(t, str)]
+        stalls = (stalls + [datetime.now(timezone.utc).isoformat()])[-AUDIO_STALLS_KEPT:]
+        self.status.update(state="error", error="no audio from the receiver; restarting", audio_stalls=stalls)
 
     def scan(self, config):
         """Measure every channel, record the result for MAP, and return the strongest (or None)."""
@@ -606,15 +821,21 @@ class Receiver:
         if self.audio is not None:
             self.audio.stop()
 
+    def station_heard_well(self):
+        """The signal monitor hears the station now (not static, not checking)."""
+        return self.signal is not None and self.status.data.get("signal") == "heard"
+
     def check_signal(self, frequency):
         """Judge the latest audio sample; record and log a change (never disturbs decoding)."""
         if self.signal is None:
+            self.note_audio_level()   # still the hourly header figures
             return
         try:
             changed = self.signal.poll()
         except Exception as e:
             logging.error(f"Signal check failed: {e}")
             return
+        self.note_audio_level()
         if changed is None:
             if self.signal.variation is not None:   # written with the next heartbeat
                 self.status.data["signal_variation"] = round(self.signal.variation, 3)
@@ -660,33 +881,38 @@ class Receiver:
         logging.info(f"Listening on {channel_label(frequency)}.")
         self.status.update(state="listening", frequency_mhz=frequency, listening_since=datetime.now(timezone.utc).isoformat(), error=None)
         rtl = decoder = None
+        flow = None   # AudioFlow when the audio goes through the relay (the stall watchdog)
         try:
             rtl = subprocess.Popen(rtl_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             if self.signal is not None:
                 self.signal.reset()
             self.status.update(signal="checking" if self.signal is not None else None, signal_variation=None,
                                signal_since=datetime.now(timezone.utc).isoformat())
-            if self.audio is None and self.signal is None:
-                # Direct pipe, as before live audio existed.
-                decoder = subprocess.Popen(decoder_cmd, stdin=rtl.stdout, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-                rtl.stdout.close()
-            else:
-                decoder = subprocess.Popen(decoder_cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-                threading.Thread(target=noaa_audio.relay, args=(rtl.stdout, decoder.stdin, self.audio),
-                                 kwargs={"monitor": self.signal}, name="noaa-relay", daemon=True).start()
+            # Always through the relay (even with live audio and the signal check off): it feeds
+            # the stall watchdog, which restarts a receiver whose audio stopped.
+            decoder = subprocess.Popen(decoder_cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            flow = noaa_audio.AudioFlow()
+            threading.Thread(target=noaa_audio.relay, args=(rtl.stdout, decoder.stdin, self.audio),
+                             kwargs={"monitor": self.signal, "flow": flow}, name="noaa-relay", daemon=True).start()
         except (OSError, RuntimeError) as e:
             self._stop_pipeline(decoder, rtl)
             logging.error(f"Could not start receiver pipeline: {e}")
             self.status.update(state="error", error=str(e))
             return
-        rescan_due = False
+        rescan_due = stalled = False
         try:
             fd = decoder.stdout.fileno()
             buffer = b""
             while not _stop:
                 if until and time.time() > until:
-                    rescan_due = True
-                    break
+                    if self.station_heard_well():
+                        # Rescanning takes the receiver off the air for several seconds, and an
+                        # alert header lasts about as long: never leave a station heard well.
+                        until = time.time() + RESCAN_INTERVAL_SECONDS
+                        logging.info(f"Periodic rescan skipped: {channel_label(frequency)} is heard well.")
+                    else:
+                        rescan_due = True
+                        break
                 if time.time() >= next_config_check:
                     next_config_check = time.time() + CONFIG_CHECK_SECONDS
                     path = getattr(settings, "NOAA_SCAN_REQUEST_FILE", "")
@@ -699,7 +925,20 @@ class Receiver:
                         break
                 # Wait with a timeout so shutdown and rescans are never blocked by a quiet decoder.
                 ready, _, _ = select.select([fd], [], [], 5)
+                try:
+                    store = getattr(self, "store", None)
+                    if store is not None:
+                        store.flush()   # alerts a failed write left only in memory
+                except Exception as e:
+                    logging.error(f"Error retrying the NOAA alerts file: {e}")
                 self.check_signal(frequency)
+                try:
+                    self.finish_header_set()   # a set of copies that ended without a matching pair
+                except Exception as e:
+                    logging.error(f"Error handling damaged header copies: {e}", exc_info=True)
+                if flow is not None and flow.silent_for() > AUDIO_STALL_SECONDS:
+                    stalled = True
+                    break
                 if time.time() - self.status.data_written_at > 60:
                     self.status.update()  # heartbeat: shows the receiver is alive
                 if not ready:
@@ -718,6 +957,13 @@ class Receiver:
                         logging.error(f"Error handling decoder output: {e}", exc_info=True)
         finally:
             self._stop_pipeline(decoder, rtl)
+            try:
+                self.finish_header_set(force=True)   # copies heard before the pipeline stopped
+            except Exception as e:
+                logging.error(f"Error handling damaged header copies: {e}", exc_info=True)
+        if stalled and not _stop:
+            self.record_stall(frequency)
+            return None
         if not _stop and not rescan_due:
             logging.warning("Receiver pipeline stopped (dongle unplugged or error); restarting.")
             self.status.update(state="error", error="receiver pipeline stopped")

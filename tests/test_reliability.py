@@ -301,6 +301,20 @@ class WeatherFetcherAlertTests(unittest.TestCase):
                          ("Turn around, don't drown.", "Demo County", "Immediate", "NWS Demo", "FLOOD WARNING IN EFFECT"))
         self.assertEqual((second["description"], second["nws_headline"]), ("", ""))
 
+    def test_test_and_exercise_alerts_are_not_saved(self):
+        """The NWS feed carries alerts marked Test/Exercise (several a day): never send them as real."""
+        response = mock.Mock()
+        response.raise_for_status = lambda: None
+        feats = [("Actual", "Tornado Warning"), ("Test", "Test Message"), ("Exercise", "Tornado Warning"),
+                 ("System", "Administrative Message"), ("Draft", "Flood Warning"), (None, "Flood Watch"), ("actual", "Wind Advisory")]
+        response.json = lambda: {"features": [{"properties": {"id": f"x{i}", "event": e, "headline": e, "status": st}}
+                                              for i, (st, e) in enumerate(feats)]}
+        with mock.patch.object(self.wf.session, "get", return_value=response), self.assertLogs(level="INFO") as logs:
+            self.assertTrue(self.wf.update_alerts_file())
+        saved = json.load(open(self.wf.settings.WEATHER_ALERTS_FILE))
+        self.assertEqual([a["id"] for a in saved], ["x0", "x5", "x6"])
+        self.assertIn("Skipped 4 NWS alert(s) not marked real", "\n".join(logs.output))
+
 
 if __name__ == "__main__":
     unittest.main()

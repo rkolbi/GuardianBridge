@@ -62,8 +62,28 @@ SIGNAL_SAMPLE_EVERY = 60         # one sample a minute
 SIGNAL_FIRST_SAMPLE_AFTER = 10   # skip the first seconds after tuning
 SIGNAL_STATIC_BELOW = 0.10       # a sample below this is static only
 SIGNAL_HEARD_FROM = 0.15         # a sample from this is a station (between: no change)
-SIGNAL_NONE_AFTER = 15 * 60      # "no station" only after this long of static-only samples
+SIGNAL_NONE_AFTER = 5 * 60       # "no station" only after this long of static-only samples (5 in a row)
 SIGNAL_MIN_SAMPLES = 5
+
+
+CLIP_LEVEL = 32000   # a sample this loud or louder counts as clipped (full scale is 32767)
+
+
+def audio_level(pcm):
+    """(level in dBFS, percent of samples clipped) of s16le mono audio; (None, None) if empty.
+    This is the demodulated audio, not the antenna signal strength."""
+    x = array.array("h")
+    x.frombytes(pcm[: len(pcm) // 2 * 2])
+    if sys.byteorder != "little":
+        x.byteswap()
+    if not x:
+        return None, None
+    power = (math.sumprod(x, x) if hasattr(math, "sumprod") else sum(v * v for v in x)) / len(x)
+    clipped = 0
+    if max(x) >= CLIP_LEVEL or min(x) <= -CLIP_LEVEL:   # usually not: skip the count
+        clipped = sum(1 for v in x if v >= CLIP_LEVEL or v <= -CLIP_LEVEL)
+    dbfs = 20 * math.log10(max(math.sqrt(power) / 32768, 1e-6))
+    return round(dbfs, 1), round(100 * clipped / len(x), 3)
 
 
 def envelope_variation(pcm, window=SAMPLE_RATE // 20):
@@ -84,6 +104,43 @@ def envelope_variation(pcm, window=SAMPLE_RATE // 20):
     return math.sqrt(sum((v - mean) ** 2 for v in levels) / len(levels)) / mean
 
 
+def _biquad(x, b, a):
+    out = [0.0] * len(x)
+    x1 = x2 = y1 = y2 = 0.0
+    b0, b1, b2 = b
+    a1, a2 = a
+    for i, v in enumerate(x):
+        y = b0 * v + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+        x2, x1, y2, y1 = x1, v, y1, y
+        out[i] = y
+    return out
+
+
+def _filter_coeffs(kind, freq, rate=SAMPLE_RATE, q=0.7071):
+    w = 2 * math.pi * freq / rate
+    c, alpha = math.cos(w), math.sin(w) / (2 * q)
+    b = [(1 - c) / 2, 1 - c, (1 - c) / 2] if kind == "lowpass" else [(1 + c) / 2, -(1 + c), (1 + c) / 2]
+    a0 = 1 + alpha
+    return [v / a0 for v in b], [-2 * c / a0, (1 - alpha) / a0]
+
+
+def voice_band(pcm):
+    """The 250-3400 Hz band of s16le mono audio (the band listeners hear, see LISTEN_FILTER).
+    On a weak station the raw audio is mostly hiss, which hides the speech from
+    envelope_variation; in the voice band the speech stands out while static stays flat
+    (measured 2026-12-20: static 0.02-0.03 either way; speech under hiss 14 dB louder 0.19
+    instead of 0.03). About 0.1 s of arithmetic for an 8-second sample."""
+    x = array.array("h")
+    x.frombytes(pcm[: len(pcm) // 2 * 2])
+    if sys.byteorder != "little":
+        x.byteswap()
+    y = _biquad(_biquad(x, *_filter_coeffs("highpass", 250)), *_filter_coeffs("lowpass", 3400))
+    out = array.array("h", (max(-32768, min(32767, int(v))) for v in y))
+    if sys.byteorder != "little":
+        out.byteswap()
+    return out.tobytes()
+
+
 class SignalMonitor:
     """Samples the audio now and then and decides: "checking", "heard" or "none" (static only).
 
@@ -96,6 +153,7 @@ class SignalMonitor:
         self._lock = threading.Lock()
         self._buf = bytearray()
         self._ready = None
+        self.levels_taken = 0   # level readings so far (never reset: the receiver tracks new ones)
         self.reset()
 
     def reset(self):
@@ -110,6 +168,7 @@ class SignalMonitor:
         self._samples = 0
         self.state = "checking"
         self.variation = None
+        self.level_dbfs = self.clipped_percent = None   # of the latest sample
 
     def feed(self, pcm):
         if not self._lock.acquire(blocking=False):
@@ -133,7 +192,9 @@ class SignalMonitor:
             pcm, self._ready = self._ready, None
         if pcm is None:
             return None
-        return self.judge(envelope_variation(pcm))
+        self.level_dbfs, self.clipped_percent = audio_level(pcm)
+        self.levels_taken += 1
+        return self.judge(envelope_variation(voice_band(pcm)))   # judged on what listeners hear
 
     def judge(self, variation):
         now = self._clock()
@@ -446,9 +507,26 @@ class AudioTap:
         logging.info("Weather radio audio encoder stopped.")
 
 
-def relay(src, dst, tap, chunk=4096, monitor=None):
+class AudioFlow:
+    """When audio last reached the SAME decoder, for the receiver's stall watchdog: rtl_fm can stay
+    running yet stop producing audio (a USB hiccup), and a decoder can hang. Either way the
+    receiver used to wait silently while its status still looked healthy."""
+
+    def __init__(self, clock=time.monotonic):
+        self._clock = clock
+        self.last = clock()
+
+    def mark(self):
+        self.last = self._clock()
+
+    def silent_for(self):
+        return self._clock() - self.last
+
+
+def relay(src, dst, tap, chunk=4096, monitor=None, flow=None):
     """Copy rtl_fm's audio to the SAME decoder, offering each block to the audio tap and the
-    signal monitor (either may be None).
+    signal monitor (either may be None). flow (AudioFlow) is marked each time audio reaches the
+    decoder.
 
     Writing to the decoder blocks exactly as the direct pipe did. Reads may end mid-sample, so
     the tap gets whole samples only (counted from the start of this rtl_fm stream). When either
@@ -463,6 +541,8 @@ def relay(src, dst, tap, chunk=4096, monitor=None):
                 break
             dst.write(data)
             dst.flush()
+            if flow is not None:
+                flow.mark()
             try:
                 block = carry + data
                 whole = len(block) - (len(block) % BYTES_PER_SAMPLE)

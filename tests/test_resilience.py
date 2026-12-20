@@ -4,6 +4,7 @@ import importlib
 import io
 import json
 import os
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -70,12 +71,15 @@ class SameDecoderTests(unittest.TestCase):
         ):
             rec = self.r.Receiver()
             line = datetime.now(timezone.utc).strftime("ZCZC-WXR-TOR-019163+0100-%j%H%M-KDVN/NWS-")
-            with mock.patch.object(self.r.os, "replace", side_effect=OSError("write failed")):
-                with self.assertRaises(OSError):
-                    rec.handle_line(line)
-            self.assertEqual(rec.store.alerts, [])
-            self.assertIsNotNone(rec.handle_line(line))
-            self.assertIsNone(rec.handle_line(line))
+            with mock.patch.object(self.r.os, "replace", side_effect=OSError("write failed")), \
+                 self.assertLogs(level="ERROR"):
+                self.assertIsNotNone(rec.handle_line(line))   # kept in memory, not lost
+            self.assertEqual(json.loads(Path(rec.store.path).read_text()), [])
+            self.assertEqual([n for n in os.listdir(d) if ".tmp." in n], [])   # no temp file left behind
+            self.assertIsNone(rec.handle_line(line))            # the repeat is not a second alert
+            rec.store._next_try = 0.0
+            with self.assertLogs(level="WARNING"):
+                rec.store.flush()
             self.assertEqual(len(json.loads(Path(rec.store.path).read_text())), 1)
 
     def test_decoder_launch_failure_reaps_tuner(self):
@@ -130,7 +134,7 @@ class ResilienceTests(tr.DispatcherReviewTests):
         self.health._last_notice.clear()
         self.health._internet.update(first_fail=None, first_ok=None)
         self.health._monitor_state.update(
-            receiver_state=None, receiver_no_signal=False, gave_up_baseline=None, gave_up_window_start=0.0, dead_letters=None, last_error_stamp=None
+            receiver_state=None, receiver_reported=None, receiver_no_signal=False, damaged_header_seen=None, gave_up_baseline=None, gave_up_window_start=0.0, dead_letters=None, last_error_stamp=None
         )
         self.mesh = []
         self.users = []
@@ -357,7 +361,47 @@ class ResilienceTests(tr.DispatcherReviewTests):
         state["last_startup_notice"] = (datetime.now(self.core.local_tz) - timedelta(hours=1)).isoformat()
         self.core.dispatcher_state = state
         self.assertTrue(self.health.announce_startup())
-        self.assertIn("Also restarted 1 more time", self.mesh[-1][0])
+        self.assertIn("Also restarted 1 more time(s) since the last notice at ", self.mesh[-1][0])
+        self.assertNotIn("last 30 min", self.mesh[-1][0])
+
+    def test_startup_notice_tells_a_normal_stop_from_an_abrupt_one(self):
+        self._set_subscribers({"!admn": {"name": "Ada", "tags": ["ADMIN"]}})
+        self.health.record_exit_reason(self.health.SYSTEM_STOP_REASON)
+        self.core.dispatcher_state = self.core.load_json(self.settings.DISPATCHER_STATE_FILE)
+        self.core.dispatcher_state.pop("last_startup_notice", None)
+        self.assertTrue(self.health.announce_startup())
+        self.assertIn("after a normal stop", self.mesh[-1][0])
+        self.core.dispatcher_state = self.core.load_json(self.settings.DISPATCHER_STATE_FILE)
+        self.assertFalse(self.health.announce_startup())    # no reason recorded: an abrupt end
+        self.health.record_exit_reason(self.health.SYSTEM_STOP_REASON)
+        self.core.dispatcher_state = self.core.load_json(self.settings.DISPATCHER_STATE_FILE)
+        self.assertFalse(self.health.announce_startup())
+        state = self.core.load_json(self.settings.DISPATCHER_STATE_FILE)
+        state["last_startup_notice"] = (datetime.now(self.core.local_tz) - timedelta(hours=1)).isoformat()
+        self.core.dispatcher_state = state
+        self.assertTrue(self.health.announce_startup())
+        self.assertIn("with no recorded stop (power loss, crash", self.mesh[-1][0])
+        self.assertIn("(no recorded stop: power loss or crash; normal stop)", self.mesh[-1][0])
+
+    def test_sigterm_records_a_normal_stop_then_ends_as_before(self):
+        calls = []
+        with mock.patch.object(self.health.signal, "signal", lambda sig, handler: calls.append(("signal", sig, handler))), \
+             mock.patch.object(self.health.os, "kill", lambda pid, sig: calls.append(("kill", pid, sig))):
+            self.health.record_system_stop(signal.SIGTERM, None)
+        state = self.core.load_json(self.settings.DISPATCHER_STATE_FILE)
+        self.assertEqual(state["last_exit_reason"], self.health.SYSTEM_STOP_REASON)
+        self.assertEqual(calls, [("signal", signal.SIGTERM, signal.SIG_DFL), ("kill", os.getpid(), signal.SIGTERM)])
+
+    def test_sigterm_handler_still_ends_the_process_like_sigterm(self):
+        code = ("import os, signal, sys, time; sys.path.insert(0, sys.argv[1]); import dispatcher.health as h; "
+                "h.record_exit_reason = lambda r: print('recorded', r, flush=True); "
+                "signal.signal(signal.SIGTERM, h.record_system_stop); print('ready', flush=True); time.sleep(30)")
+        child = subprocess.Popen([sys.executable, "-c", code, str(REPO)], stdout=subprocess.PIPE, text=True)
+        self.assertEqual(child.stdout.readline().strip(), "ready")
+        child.send_signal(signal.SIGTERM)
+        out, _ = child.communicate(timeout=10)
+        self.assertEqual(child.returncode, -signal.SIGTERM)   # same exit as with no handler
+        self.assertIn("recorded Stopped by the system", out)
 
     def test_runtime_error_notified_once_per_new_error(self):
         self._set_subscribers({"!admn": {"name": "Ada", "tags": ["ADMIN"]}})
@@ -381,7 +425,63 @@ class ResilienceTests(tr.DispatcherReviewTests):
         self.assertIn("online (162.550 MHz)", self.mesh[-1][0])
         self._write(self.settings.SAME_RECEIVER_STATUS_FILE, {"state": "absent", "updated_at": now})
         self.health._check_receiver()
-        self.assertIn("offline", self.mesh[-1][0])
+        self.assertNotIn("offline", self.mesh[-1][0])         # may be a restart of a few seconds
+        self.health._check_receiver()
+        self.assertIn("offline", self.mesh[-1][0])            # still down a minute later
+        count = len(self.mesh)
+        listening = {"state": "listening", "frequency_mhz": 162.55, "updated_at": now, "listening_since": now}
+        self._write(self.settings.SAME_RECEIVER_STATUS_FILE, listening)
+        self.health._check_receiver()
+        self.assertIn("online", self.mesh[-1][0])
+        # A quick self-restart (stuck audio, rescan): no notices at all.
+        count = len(self.mesh)
+        for state in ("error", "listening", "scanning", "listening"):
+            self._write(self.settings.SAME_RECEIVER_STATUS_FILE, dict(listening, state=state))
+            self.health._check_receiver()
+        self.assertEqual(len(self.mesh), count)
+
+    def test_noaa_damaged_header_notice_only_when_unreadable(self):
+        self._set_subscribers({"!admn": {"name": "Ada", "tags": ["ADMIN"]}})
+        self.settings.NOAA_SDR_ENABLED = True
+        now = datetime.now(timezone.utc).isoformat()
+        base = {"state": "listening", "frequency_mhz": 162.55, "updated_at": now, "listening_since": now, "signal": "heard"}
+        path = self.settings.SAME_RECEIVER_STATUS_FILE
+        old = {"at": "2026-12-01T00:00:00+00:00", "copies": ["ZCZC-WXR-TO"], "recovered": None}
+        self._write(path, dict(base, damaged_header=old))
+        self.health._check_receiver()                       # seen before this start: not repeated
+        notices = lambda: [t for t, _ in self.mesh if "could not read" in t]
+        self.assertEqual(notices(), [])
+        self._write(path, dict(base, damaged_header=dict(old, at="2026-12-02T00:00:00+00:00", recovered="ZCZC-WXR-TOR-")))
+        self.health._check_receiver()                       # read anyway: it went out as an alert
+        self.assertEqual(notices(), [])
+        self._write(path, dict(base, damaged_header={"at": "2026-12-03T00:00:00+00:00", "recovered": None,
+                                                     "copies": ["ZCZC-WXR-RWT-0360", "ZCZC-WXR-RWT-03"]}))
+        self.health._check_receiver()                       # a weekly test: log only
+        self.assertEqual(notices(), [])
+        self._write(path, dict(base, damaged_header=dict(old, at="2026-12-04T00:00:00+00:00")))
+        self.health._check_receiver()
+        self.health._check_receiver()
+        self.assertEqual(len(notices()), 1)
+        self.assertIn("weather.gov", notices()[0])
+
+    def test_noaa_repeated_audio_stalls_tell_the_admins(self):
+        self._set_subscribers({"!admn": {"name": "Ada", "tags": ["ADMIN"]}})
+        self.settings.NOAA_SDR_ENABLED = True
+        now = datetime.now(timezone.utc)
+        ago = lambda minutes: (now - timedelta(minutes=minutes)).isoformat()
+        base = {"state": "listening", "frequency_mhz": 162.55, "updated_at": now.isoformat(),
+                "listening_since": now.isoformat(), "signal": "heard"}
+        path = self.settings.SAME_RECEIVER_STATUS_FILE
+        notices = lambda: [t for t, _ in self.mesh if "audio stopped" in t]
+        self._write(path, dict(base, audio_stalls=[ago(200), ago(150), ago(30), ago(5)]))   # 2 in the last hour
+        self.health._check_receiver()
+        self.health._check_receiver()
+        self.assertEqual(notices(), [])
+        self._write(path, dict(base, audio_stalls=[ago(50), ago(30), ago(5)]))
+        self.health._check_receiver()
+        self.health._check_receiver()                      # once, not every minute
+        self.assertEqual(len(notices()), 1)
+        self.assertIn("3 times in the last hour", notices()[0])
 
     def test_noaa_no_station_notice_once_and_back(self):
         self._set_subscribers({"!admn": {"name": "Ada", "tags": ["ADMIN"]}})

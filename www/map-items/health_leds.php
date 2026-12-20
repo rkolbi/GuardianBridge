@@ -89,7 +89,7 @@ function gb_health_leds($data_dir, $status, $maintenance = null, $now = null) {
     if (!$known) {
         $leds[] = $led('noaa', 'NOAA Weather Radio', 'off', 'Unknown', $unknown, 'radio', 'radio-noaa-card');
     } elseif ($rx_state === 'listening' && ($rx['signal'] ?? null) === 'none') {
-        $leds[] = $led('noaa', 'NOAA Weather Radio', 'warn', 'No station', 'Listening' . ($freq !== '' ? ' on ' . $freq : '') . ', but only static for 15+ minutes: radio alerts will not arrive. Check the antenna and cable; the Weather radio button lets you hear it.', 'radio', 'radio-noaa-card');
+        $leds[] = $led('noaa', 'NOAA Weather Radio', 'warn', 'No station', 'Listening' . ($freq !== '' ? ' on ' . $freq : '') . ', but only static for 5+ minutes: radio alerts will not arrive. Check the antenna and cable; the Weather radio button lets you hear it.', 'radio', 'radio-noaa-card');
     } elseif ($rx_state === 'listening') {
         $leds[] = $led('noaa', 'NOAA Weather Radio', 'ok', $freq !== '' ? $freq : 'Listening', 'Receiver listening' . ($freq !== '' ? ' on ' . $freq : '') . '.', 'radio', 'radio-noaa-card');
     } elseif ($rx_state === 'scanning') {

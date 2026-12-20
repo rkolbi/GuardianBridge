@@ -3,6 +3,7 @@ import array
 import io
 import math
 import os
+import shutil
 import socket
 import sys
 import tempfile
@@ -247,6 +248,7 @@ class ReceiverPipelineTests(unittest.TestCase):
         rx.fips_codes = []
         rx.audio = audio
         rx.signal = signal
+        rx.copies, rx.copies_started, rx.copies_at, rx.confirmed_at = [], 0.0, 0.0, 0.0
         lines = []
         rx.handle_line = lines.append
         rtl = [sys.executable, "-c", "import sys; sys.stdout.write('EAS: ZCZC-WXR-RWT-019163+0015-3451000-KDVN/NWS-\\n')"]
@@ -271,6 +273,118 @@ class ReceiverPipelineTests(unittest.TestCase):
         self.assertEqual(self._listen_with(None, signal=monitor), expected)
         self.assertEqual(b"".join(fed).decode().strip(), expected[0])
         monitor.reset.assert_called_once()
+
+    def test_no_periodic_rescan_while_the_station_is_heard_well(self):
+        """A rescan takes the receiver off the air for seconds: skipped while the station is heard."""
+        def listen(signal_state):
+            rx = self.r.Receiver.__new__(self.r.Receiver)
+            rx.status = mock.Mock(data_written_at=time.time(), data={"signal": signal_state})
+            rx.fips_codes, rx.audio = [], None
+            rx.signal = mock.Mock(feed=lambda b: None, poll=mock.Mock(return_value=None), variation=None)
+            rx.copies, rx.copies_started, rx.copies_at, rx.confirmed_at = [], 0.0, 0.0, 0.0
+            lines = []
+            rx.handle_line = lines.append
+            rtl = [sys.executable, "-c", "import sys, time; time.sleep(0.5); "
+                   "sys.stdout.write('EAS: ZCZC-WXR-RWT-019163+0015-3451000-KDVN/NWS-\\n')"]
+            with mock.patch.object(self.r, "build_pipeline", return_value=(rtl, ["cat"])), \
+                 mock.patch.object(self.r, "live_config", return_value={"fips_codes": []}), \
+                 mock.patch.object(self.r, "tuning_key", return_value="k"), \
+                 self.assertLogs(level="INFO"):
+                return rx.listen(162.4, until=time.time() - 1), lines
+        outcome, lines = listen("heard")
+        self.assertIsNone(outcome)                     # kept listening until the stream ended
+        self.assertEqual(len(lines), 1)                # and heard the alert sent meanwhile
+        outcome, lines = listen("none")
+        self.assertEqual(outcome, "retune")            # static only: look for a better station
+
+    def test_a_stuck_dongle_restarts_the_pipeline(self):
+        d = tempfile.mkdtemp(prefix="gb-stall-")
+        self.addCleanup(shutil.rmtree, d, True)
+        rx = self.r.Receiver.__new__(self.r.Receiver)
+        rx.status = self.r.Status(os.path.join(d, "s.json"))
+        rx.fips_codes, rx.audio = [], None
+        rx.signal = mock.Mock(feed=lambda b: None, poll=mock.Mock(return_value=None), variation=None)
+        rx.copies, rx.copies_started, rx.copies_at, rx.confirmed_at = [], 0.0, 0.0, 0.0
+        rx.handle_line = lambda line: None
+        rtl = [sys.executable, "-c", "import time; time.sleep(60)"]   # running, but no audio at all
+        with mock.patch.object(self.r, "build_pipeline", return_value=(rtl, ["cat"])), \
+             mock.patch.object(self.r, "live_config", return_value={"fips_codes": []}), \
+             mock.patch.object(self.r, "tuning_key", return_value="k"), \
+             mock.patch.object(self.r, "AUDIO_STALL_SECONDS", 1), \
+             self.assertLogs(level="WARNING") as logs:
+            started = time.monotonic()
+            self.assertIsNone(rx.listen(162.4))
+        self.assertLess(time.monotonic() - started, 20)
+        self.assertIn("No audio from the receiver", "\n".join(logs.output))
+        self.assertNotIn("dongle unplugged or error", "\n".join(logs.output))   # said once, plainly
+        self.assertEqual((rx.status.data["state"], len(rx.status.data["audio_stalls"])), ("error", 1))
+
+    def test_relay_marks_the_audio_flow(self):
+        t = [100.0]
+        flow = noaa_audio.AudioFlow(clock=lambda: t[0])
+        t[0] = 150.0
+        self.assertEqual(flow.silent_for(), 50.0)
+        src_r, src_w = os.pipe()
+        dst = io.BytesIO(); dst.close = lambda: None
+        os.write(src_w, b"\x01\x02" * 10); os.close(src_w)
+        with os.fdopen(src_r, "rb", buffering=0) as src:
+            noaa_audio.relay(src, dst, None, flow=flow)
+        self.assertEqual(flow.silent_for(), 0.0)
+
+
+class AudioLevelTests(unittest.TestCase):
+    def test_level_and_clipping(self):
+        quiet = array.array("h", [1000, -1000] * 500).tobytes()
+        db, clip = noaa_audio.audio_level(quiet)
+        self.assertAlmostEqual(db, -30.3, places=1)
+        self.assertEqual(clip, 0.0)
+        loud = array.array("h", [32767, -32768, 100, -100]).tobytes()
+        self.assertEqual(noaa_audio.audio_level(loud)[1], 50.0)
+        self.assertEqual(noaa_audio.audio_level(b""), (None, None))
+
+    def test_monitor_counts_readings_across_resets(self):
+        t = [0.0]
+        m = noaa_audio.SignalMonitor(clock=lambda: t[0])
+        for _ in range(2):
+            t[0] += 100
+            m.feed(_noise(noaa_audio.SIGNAL_SAMPLE_SECONDS + 1))
+            m.poll()
+            m.reset()
+        self.assertEqual(m.levels_taken, 2)
+
+    def test_hourly_summary_and_clipping_warning(self):
+        import noaa_same_receiver as r
+        d = tempfile.mkdtemp(prefix="gb-level-")
+        self.addCleanup(shutil.rmtree, d, True)
+        t = [0.0]
+        rx = r.Receiver.__new__(r.Receiver)
+        rx.status = r.Status(os.path.join(d, "s.json"))
+        rx.audio_health, rx._levels_seen = r.AudioHealth(clock=lambda: t[0]), 0
+        rx.signal = mock.Mock(levels_taken=0, level_dbfs=None, clipped_percent=None)
+        for n, (db, clip) in enumerate([(-20.0, 0.5), (-10.0, 3.5)], 1):
+            rx.signal.levels_taken, rx.signal.level_dbfs, rx.signal.clipped_percent = n, db, clip
+            rx.note_audio_level()
+            rx.note_audio_level()                     # the same reading is not counted twice
+        rx.audio_health.copies, rx.audio_health.headers, rx.audio_health.damaged = 3, 1, 0
+        self.assertNotIn("audio_hour", rx.status.data)
+        t[0] = r.AUDIO_REPORT_SECONDS
+        with self.assertLogs(level="INFO") as logs:
+            rx.note_audio_level()
+        text = "\n".join(logs.output)
+        self.assertIn("level -15.0 dBFS (-20.0 to -10.0), clipping 2.00% (max 3.50%)", text)
+        self.assertIn("header copies 3, decoded headers 1, damaged 0", text)
+        self.assertIn("Audio clipping 2.0%", text)
+        hour = rx.status.data["audio_hour"]
+        self.assertEqual((hour["samples"], hour["copies"], rx.status.data["audio_clipping"]), (2, 3, True))
+        self.assertEqual(rx.audio_health.copies, 0)   # a new hour starts
+
+    def test_figures_never_break_listening(self):
+        import noaa_same_receiver as r
+        rx = r.Receiver.__new__(r.Receiver)
+        rx.audio_health = mock.Mock(add_level=mock.Mock(side_effect=RuntimeError("x")))
+        rx._levels_seen, rx.signal = 0, mock.Mock(levels_taken=1)
+        with self.assertLogs(level="ERROR"):
+            rx.note_audio_level()
 
 
 def _noise(seconds, level=8000, seed=1):
@@ -311,17 +425,17 @@ class SignalMonitorTests(unittest.TestCase):
                 changes.append(c)
         return changes
 
-    def test_no_station_only_after_15_minutes_of_static(self):
+    def test_no_station_only_after_5_minutes_of_static(self):
         self.assertEqual(self.m.state, "checking")
-        self.assertEqual(self._minutes(14, 0.03), [])
+        self.assertEqual(self._minutes(4, 0.03), [])
         self.assertEqual(self._minutes(1, 0.03), ["none"])
         self.assertEqual(self._minutes(1, 0.12), [])          # weak: not proof of recovery
         self.assertEqual(self._minutes(1, 0.25), ["heard"])
 
     def test_a_station_with_pauses_never_reads_as_none(self):
         self.assertEqual(self._minutes(1, 0.3), ["heard"])
-        for _ in range(10):   # mostly static-looking samples, a station sample every 10 minutes
-            self.assertEqual(self._minutes(9, 0.03) + self._minutes(1, 0.3), [])
+        for _ in range(10):   # mostly static-looking samples, a station sample every 5 minutes
+            self.assertEqual(self._minutes(4, 0.03) + self._minutes(1, 0.3), [])
         self.assertEqual(self.m.state, "heard")
 
     def test_retune_starts_over(self):
@@ -329,7 +443,7 @@ class SignalMonitorTests(unittest.TestCase):
         self.assertEqual(self.m.state, "none")
         self.m.reset()
         self.assertEqual(self.m.state, "checking")
-        self.assertEqual(self._minutes(5, 0.03), [])
+        self.assertEqual(self._minutes(4, 0.03), [])
 
     def test_feed_samples_now_and_then_and_never_blocks(self):
         sample = noaa_audio.SIGNAL_SAMPLE_SECONDS * 22050 * 2

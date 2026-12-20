@@ -1,16 +1,28 @@
-# GuardianBridge 1.6 · System guide
+# GuardianBridge 1.6 · Community communications when they matter
 
-**Vigil · December 15, 2026** · [Quick reference](Docs/QUICK_REFERENCE.md) · [Operator runbook](Docs/OPERATOR_RUNBOOK.md) · [Deployment](Docs/Guide%20to%20Deploying%20GuardianBridge.md) · [Rebuild](Docs/REBUILD.md) · [Architecture](Docs/ARCHITECTURE.md) · [Features](Docs/FEATURES.md) · [Settings](Docs/SETTINGS.md) · [Release notes](UPDATES.md)
+**Vigil · Updated December 20, 2026** · [Quick reference](Docs/QUICK_REFERENCE.md) · [Operator runbook](Docs/OPERATOR_RUNBOOK.md) · [Deployment](Docs/Guide%20to%20Deploying%20GuardianBridge.md) · [Rebuild](Docs/REBUILD.md) · [Architecture](Docs/ARCHITECTURE.md) · [Features](Docs/FEATURES.md) · [Settings](Docs/SETTINGS.md) · [Release notes](UPDATES.md)
+
+**One gateway connects your Meshtastic network to people, alerts and a shared operations view.** Members can request help and exchange messages by radio. Responders can coordinate several incidents at once. MAP and MOP bring the live picture, health checks and practical tools together for the people running the gateway.
+
+GuardianBridge keeps local mesh messaging available when internet service is down, provided the radios, gateway and power are working. An optional NOAA Weather Radio receiver can continue to hear alerts without internet; NWS and FEMA feeds and email need a connection.
 
 ![MOP operator screen](Docs/Images/v1.6/mop-home.png)
-MOP, the operator screen: live map and nodes, the SOS and its responder, and the gateway's status at a glance.
+*MOP puts the live map, nodes, incidents and gateway status in one operator view.*
 
 ![MAP Status](Docs/Images/v1.6/map-status.png)
-MAP, the admin panel: health lights, active weather alerts and the Status dashboard. (Demo data: see section 11.)
+*MAP shows health lights, active alerts and the Emergency Readiness dashboard. Screenshots use demo data.*
 
-## Why GuardianBridge is Essential for Your Community
+## What GuardianBridge does
 
-GuardianBridge connects a local Meshtastic network to volunteer responders, weather alerts and email. Mesh delivery depends on radio coverage, power and a running gateway. Internet loss can interrupt email and online weather updates while local radio traffic continues. A radio receipt alone cannot tell you whether a person has responded.
+| When you need to… | GuardianBridge helps you… |
+|---|---|
+| Reach a responder | Open a general, medical, fire or police SOS; track acknowledgments and who is responding. |
+| Check on members | Run welfare checks or use personal safety timers that escalate when someone does not return. |
+| Share local warnings | Deliver applicable NWS and FEMA alerts, plus NOAA Weather Radio alerts and weekly tests when a receiver is installed. |
+| Coordinate resources | Let members offer supplies or help, post needs, reserve items and track borrowed equipment through Community Stock. |
+| Keep operators informed | Show incidents, radio reception, service health, message queues and backup readiness in MAP and MOP. |
+
+Radio delivery depends on coverage, antenna placement and available airtime. A radio receipt confirms delivery to a device, not that a person has read or acted on the message. The [operator runbook](Docs/OPERATOR_RUNBOOK.md) covers the checks to make before relying on the gateway during an incident.
 
 ## Table of Contents
 
@@ -28,43 +40,40 @@ GuardianBridge connects a local Meshtastic network to volunteer responders, weat
 
 ## 1\. What is GuardianBridge?
 
-GuardianBridge is a complete, self-contained communication gateway system. It leverages the power of LoRa (Long Range) mesh networking through the Meshtastic platform to create an independent, resilient communication network that your community builds and owns.
+GuardianBridge connects a Meshtastic radio network to local operations tools. Members can exchange messages, request help and receive alerts through the gateway. Administrators and operators can coordinate incidents in MAP and MOP. The mesh can keep working without internet, provided the radios, gateway and power remain available.
 
 ### The Power of LoRa and Meshtastic
 
-Meshtastic is an open-source project that uses inexpensive LoRa radios for long-range, off-grid communication. It is designed for scenarios where traditional communication infrastructure is unavailable or unreliable.
+Meshtastic uses LoRa radios for local communication when cellular or internet service is limited. Coverage depends on terrain, antenna placement, radio settings, congestion and the number of reachable nodes.
 
-  * **Mesh Network Resilience**: Every node in the network acts as a mini-repeater, letting messages hop across devices to route around obstacles or signal failures. This creates a self-healing mesh that routes messages around obstacles or failed nodes, ensuring every member of the group can receive messages.
-  * **Decentralized and Off-Grid**: The network operates without any reliance on cell towers, internet providers, or a dedicated central router. This makes it ideal for communication in remote areas or during emergencies.
-  * **Accessible & Low-Power**: The system is designed to run 24/7 on affordable, low-power hardware like a Raspberry Pi. A typical Meshtastic node can be built from low-cost components, making it easy to build and expand a community network.
-  * **User-Friendly App**: The free Meshtastic app for Android and iOS connects to the LoRa modules via Bluetooth and provides a familiar text-messaging-like interface, making it easy for anyone to use.
-  * **Encrypted Communication**: Messages sent over the network are encrypted to ensure privacy and security.
+  * **Multiple paths**: Reachable nodes can relay packets across the mesh. Delivery still depends on coverage and available airtime; a radio receipt is not a human acknowledgment.
+  * **Local operation**: Mesh messaging and the optional NOAA Weather Radio receiver do not need internet. Email and online weather feeds do.
+  * **Practical hardware**: A small Linux computer and a USB-connected Meshtastic radio can run the gateway. An RTL-SDR dongle adds NOAA Weather Radio reception.
+  * **Member access**: Members use the Meshtastic app or another compatible client to send direct messages to the gateway.
+  * **Privacy**: Protect channel keys and gateway records. The confidentiality of radio traffic depends on the channel and device configuration.
 
 ## 2\. System Philosophy
 
-This project is built on three core principles:
+The system is designed around three priorities:
 
-1.  **Resilience over Speed**: The system is designed to be fault-tolerant. Its modular architecture ensures that a failure in one component (like fetching email) will not crash the core radio dispatcher. This makes it reliable for long-term, unattended operation in potentially unstable conditions.
-2.  **Modularity and Simplicity**: Each major function is handled by a separate, simple script. This makes the system easier to understand, maintain, and extend while preserving clear boundaries between components.
-3.  **Efficiency for Low-Power Devices**: The gateway is optimized to run 24/7 on single-board computers like the Raspberry Pi. Queue-backed processing, adaptive polling, and bounded retries minimize unnecessary CPU cycles and disk I/O.
+1.  **Recoverable operations**: SQLite journals important work and stores incident state. The restore drill checks backup copies before they are needed.
+2.  **Separate services**: The dispatcher, weather fetcher, email processor and NOAA receiver have distinct jobs, so operators can identify and address a failing part.
+3.  **Measured radio use**: The dispatcher paces transmissions and tracks confirmations and retries to avoid crowding a slow mesh.
 
 ## 3\. Core Capabilities
 
-GuardianBridge provides a rich set of automated and on-demand features to keep your community safe and informed.
+GuardianBridge provides these tools for members, responders and operators:
 
-  * **Automated Weather & Forecasts**: Receive periodic updates on current weather conditions and scheduled daily forecasts directly on your Meshtastic device.
-  * **Critical NWS Alerts**: Get timely, automated alerts from the National Weather Service, including warnings for tornadoes, floods, and other severe events.
-  * **Two-Way Email Gateway**: A user can send an email from the mesh with a simple command. Conversely, an external user can send an email to the gateway's address, and the message is relayed to the intended mesh user.
-  * **Email-Based Broadcasts**: Authorized administrators can send network-wide broadcast messages simply by sending an email with the subject line `broadcast` or `!broadcast` (for an audible alert).
-  * **Tag-Based Group Messaging**: Assign tags (e.g., `CERT`, `MEDICAL`) to users to create logical groups. Admins and authorized users can then send targeted messages to these groups via email or from their node.
-  * **Low-Latency Chat Updates**: MAP and MOP use an event-stream chat path with automatic polling fallback for browsers or environments where streaming is unavailable.
-  * **Flexible Scheduled Broadcasts**: The administrator can configure custom, recurring messages or one-time event announcements to be broadcast on a fine-grained schedule using the Admin Panel.
-  * **Operator/Admin Audit Trail**: High-impact web actions are recorded in an SQLite-backed audit log (actor, panel, action, target, timestamp, and details), shown in MAP/MOP with role-scoped visibility, exportable as JSON/CSV, and bounded by retention controls.
-  * **User Self-Service**: Users can subscribe, unsubscribe, register a name, and toggle individual broadcast types using simple direct messages to the gateway.
-  * **SOS Emergency Alert System**: Users can trigger an alert (general, police, fire, medical) and admins can manage the response, including remote clearance.
-  * **Multi-Incident SOS Coordination**: When multiple incidents are active, responders can use the incident ID shown on the alert (for example, `RESPONDING 42` for #42) and MAP/MOP group responders under the selected incident for clear command visibility.
-  * **Personalized SOS Profiles**: Subscriber records support emergency point-of-contact/next-of-kin details and an SOS notify list (email addresses, node IDs, or usernames) to fan out alerts to trusted contacts.
-  * **Satellite-Resilient**: When the gateway server is connected to a satellite internet provider like Starlink, it remains resilient to local terrestrial infrastructure damage, as satellite internet often stays online when cable and cellular go dark.
+  * **SOS response with a clear incident trail.** Members can send general, medical, fire or police SOS messages. Responders use a fixed incident ID, such as `ACK 42` or `RESPONDING 42`, while MAP and MOP show the sender, last known position, contact details, acknowledgments and response history. Administrators can run labeled drills and clear an incident after verifying its ID.
+  * **Check-ins that prompt action.** A member can set a personal safety timer with `timer` and cancel it with `back`. If it runs out without an answer, admins are notified and an SOS can be raised after the configured delay. Administrators can also ask a group whether they are safe through a welfare check; a HELP reply raises an SOS.
+  * **Alerts from three sources.** The gateway checks NWS warnings and public FEMA IPAWS alerts for the configured area. An optional NOAA Weather Radio receiver adds local SAME alerts without internet. A matching Required Weekly Test reaches alert subscribers as “NOAA Weather Radio Weekly Test Received. This is only a NOAA test.” Duplicate reports from NWS and the receiver are normally combined when their details match.
+  * **Weather information on the mesh.** Members can receive current conditions, scheduled forecasts and an on-demand `wx` reply. Older observations are labeled with their time so a saved reading is not mistaken for a new one.
+  * **Live NOAA audio in either panel.** Signed-in users can monitor the tuned station with the **Weather radio** button in MAP or MOP. The receiver tunes one of the seven NOAA Weather Radio channels, 162.400 to 162.550 MHz; MAP > Radio shows the station in use.
+  * **Community Stock.** Members can offer supplies, tools or services, post needs, reserve an item, confirm pickup and track a borrowed item until return. MAP and MOP show the live inventory and let operators resolve handoffs and exceptions.
+  * **Messaging beyond one-to-one chat.** Members can use permanent or temporary groups, and administrators can schedule recurring broadcasts or one-time announcements. MAP and MOP provide live chat with an event stream and a polling fallback.
+  * **Optional two-way email.** Authorized members can send email from the mesh and receive replies through the gateway. Authorized administrators can also broadcast by email. Outgoing mail queues while offline; incoming mail resumes when the connection returns.
+  * **Self-service and accountable operations.** Members can manage their name and alert subscriptions by radio. MAP and MOP show service health, queued work and an audit trail of significant panel actions, with role-scoped access and export controls.
+  * **Recovery built into daily operation.** SQLite stores incidents and important queues. The dispatcher retains eligible messages across restarts, makes local database backups every six hours by default, and verifies the radio settings backup on the same schedule. With an external drive configured, a nightly job copies a recovery set and a daily restore drill checks recent backups.
 
 ## 4\. Features and Panels
 
@@ -82,7 +91,8 @@ This section summarizes the installation and links to the complete deployment pr
   * A clock that survives power cuts: desktop and server PCs have one; on a single-board computer fit a clock battery or module (see [Keep the clock right](Docs/Guide%20to%20Deploying%20GuardianBridge.md#keep-the-clock-right)).
   * On a Raspberry Pi: a USB SSD as the system drive instead of a microSD card, which wears out and corrupts more easily under the gateway's constant writes (see the [deployment guide](Docs/Guide%20to%20Deploying%20GuardianBridge.md#raspberry-pi-use-an-ssd-not-an-sd-card)).
   * A Meshtastic device (e.g., Heltec ESP32) connected via USB.
-  * A web server with PHP support (Apache2 or Nginx + PHP-FPM).
+  * For NOAA Weather Radio, a compatible RTL-SDR receiver and antenna. Tested with an RTL-SDR Blog V3; it tunes the NOAA Weather Radio band, 162.400 to 162.550 MHz.
+  * A web server with PHP support. The installer configures Apache; another server requires a manual deployment.
   * PHP SQLite support (`php-sqlite3` on Debian/Ubuntu) for the admin panel database access.
   * For email relay, an email account for the gateway (a Gmail account with a 16-digit App Password is recommended).
 
@@ -114,7 +124,7 @@ Preflight returns 0 for a pass, 1 for warnings and 2 for a failure. Examine warn
 
 **Recovery.** The [rebuild guide](Docs/REBUILD.md) covers replacement hardware. For database-only recovery, review [runbook section 8](Docs/OPERATOR_RUNBOOK.md). The rollback helper restores SQLite and can manage the dispatcher. It does not restore application code, web assets, credentials or radio settings.
 
-**Upgrades.** The December 15 update adds three nullable columns and a deadline index. Back up first, then update the dispatcher and panel files together. Refresh open tabs after deployment. See the [upgrade checklist](Docs/Guide%20to%20Deploying%20GuardianBridge.md) for the activation marker and migration checks.
+**Upgrades.** Back up first, then update the dispatcher, scheduled jobs, receiver and panel files together as applicable. Refresh open tabs after deployment. The December 15 revision added three nullable columns and a deadline index; the December 20 safety timer, FEMA and alert fixes need no further schema change. See the [upgrade checklist](Docs/Guide%20to%20Deploying%20GuardianBridge.md) for the activation marker and migration checks.
 
 ### Post-Install Validation Checklist (Recommended)
 
@@ -149,8 +159,9 @@ The system's stability comes from its modular design, where tasks are separated 
 For a developer-focused module map and data flow notes, see [the architecture guide](Docs/ARCHITECTURE.md).
 
   * **`meshtastic_dispatcher.py`**: The core service that runs persistently. It listens for commands from users, sends messages, manages all scheduled broadcasts (weather, alerts, custom), and processes queued command jobs from SQLite (`command_jobs`) with retries/leases. It also handles SOS alerts, requests location updates, and retries failed direct messages from a queue.
-  * **`weather_fetcher.py`**: A cron job that fetches data from the NWS API (current conditions, forecasts, alerts) and saves it to JSON files in the `data/` directory for the dispatcher to read and display. It tries the nearest few observation stations (`WEATHER_MAX_STATIONS`) and remembers the gateway's NWS grid point and station list for a day in `data/nws_points_cache.json`, so a weather service outage costs few requests.
-  * **`noaa_audio.py`**: Live audio for the Weather radio button. The receiver passes `rtl_fm`'s audio through it to `multimon-ng` (alerts first, never delayed) and, only while someone listens, to `ffmpeg` (MP3) and a Unix socket `data/noaa_audio.sock`, which `map-items/api_noaa_audio.php` streams to signed-in browsers.
+  * **`weather_fetcher.py`**: A cron job that fetches NWS current conditions, forecasts and alerts every 5 minutes. Its `--alerts-only` run checks NWS and FEMA alerts in the minutes between. It saves the results locally for the dispatcher and panels. It tries the nearest few observation stations (`WEATHER_MAX_STATIONS`) and remembers the gateway's NWS grid point and station list for a day in `data/nws_points_cache.json`, so a weather service outage costs few requests.
+  * **`fema_alerts.py` and `same_codes.py`**: Read local and state emergency alerts from FEMA IPAWS and apply the configured SAME county codes. The NOAA receiver uses the same county matching rules.
+  * **`noaa_audio.py`**: Live audio for the Weather radio button. The receiver sends `rtl_fm` audio to the alert decoder first. When a browser listens, it also starts `ffmpeg` to provide MP3 audio through `data/noaa_audio.sock` and `map-items/api_noaa_audio.php`.
   * **`noaa_same_receiver.py`**: The NOAA Weather Radio receiver service (`guardianbridge-noaa`). It finds or uses the configured station, decodes SAME alerts with `rtl_fm` and `multimon-ng`, and writes `data/same_alerts.json` and `data/same_receiver_status.json`. It re-reads its settings from `.env` every 10 seconds.
   * **`email_processor.py`**: A cron job that handles both sending and receiving emails. It reads outgoing requests from the SQLite `outgoing_emails` table and enqueues incoming relay/broadcast work as SQLite command jobs for the dispatcher. It uses a 4-tier logic to find the intended mesh recipient.
   * **Admin Panel (`map.php`)**: The full web interface. When an admin performs an action like sending a broadcast or a DM, PHP enqueues a command job in SQLite instead of writing command files. It also reads live data from the API endpoints in `www/map-items/` to render the map and node lists.
@@ -164,9 +175,11 @@ All files are located within the `/opt/GuardianBridge/` directory.
 ```
 /opt/GuardianBridge/
 |-- meshtastic_dispatcher.py  # Main service, always running
-|-- dispatcher/               # Dispatcher package (core, commands, sos, weather, messaging)
+|-- dispatcher/               # Dispatcher package (including safety timers, SOS and alerts)
 |-- email_processor.py        # Handles email I/O (cron job)
-|-- weather_fetcher.py        # Fetches NWS data (cron job)
+|-- weather_fetcher.py        # Fetches NWS weather and NWS/FEMA alerts (cron job)
+|-- fema_alerts.py            # FEMA IPAWS feed and CAP alerts
+|-- same_codes.py             # Shared SAME county matching
 |-- noaa_same_receiver.py     # NOAA Weather Radio receiver (service guardianbridge-noaa)
 |-- noaa_audio.py             # Live station audio for the Weather radio button
 |-- .venv/                    # Pinned Python used by the services, cron jobs and scripts
@@ -187,6 +200,8 @@ All files are located within the `/opt/GuardianBridge/` directory.
     |-- weather_current.json  # Latest weather observation from NWS
     |-- weather_forecast.json # Latest multi-day forecast from NWS
     |-- nws_alerts.json       # Current active NWS alerts
+    |-- fema_alerts.json      # Current local/state FEMA alerts
+    |-- fema_feed_seen.json   # FEMA entries already processed
     |-- same_alerts.json      # Alerts decoded from NOAA Weather Radio
     |-- same_receiver_status.json # Receiver state, station, mode and last channel scan
     |-- dispatcher_state.json # Stores last-sent times for scheduled broadcasts
@@ -211,7 +226,7 @@ All files are located within the `/opt/GuardianBridge/` directory.
 
   * **A user is blocked/unblocked, but it doesn't take effect immediately**: The dispatcher reloads subscribers automatically (about every 30 seconds). Allow a reload cycle before considering maintenance.
   * **"The system clock may be wrong" under MAP's lights**: the gateway's clock is not synchronized with an internet time server and disagrees with the mesh radio or with its own last activity (typical after a power cut on a computer without a clock battery). It clears by itself once the internet returns. Until then, times shown may be off. See [Keep the clock right](Docs/Guide%20to%20Deploying%20GuardianBridge.md#keep-the-clock-right).
-  * **Settings changed in panel but not taking effect**: You must restart the main dispatcher service after saving changes to the `.env` file: `sudo systemctl restart guardianbridge.service`. NOAA Weather Radio receiver settings (station Auto/Manual, frequency) are the exception: they apply within about 10 seconds without a restart.
+  * **Settings changed in panel but not taking effect**: Most `.env` changes need a dispatcher restart: `sudo systemctl restart guardianbridge.service`. NOAA Weather Radio station and frequency changes apply within about 10 seconds; the Community Stock on/off switch takes effect within about a minute. Check for an active SOS before a planned restart.
   * **SOS alert not clearing or not being received by responders**: Verify the node's `sos` status in the `node_status` table and the SOS entries in the `sos_log` table inside `guardianbridge.db`. Ensure responders have the correct tags assigned in the `subscribers` table. Check dispatcher logs for errors during SOS processing or message sending. If an admin clear command was used, verify it was queued and processed in SQLite `command_jobs`.
 
 
@@ -235,7 +250,7 @@ This project is in active development. Future enhancements being considered incl
 
 ## 10\. Appendix: Screenshots
 
-These v1.6 “Vigil” screenshots predate the December 15 changes to incident labels and readiness counters. They show a demo gateway: every member, node ID, phone number and message is made up, and positions are masked (the map shows no real place).
+These v1.6 “Vigil” screenshots predate some later changes to incident labels and readiness counters. They show a demo gateway: member details and messages are fictional, and positions are masked.
 
 ### MAP (Admin Panel)
 
@@ -346,3 +361,6 @@ GNU General Public License as published by the Free Software Foundation, either 
 License, or (at your option) any later version. It is distributed in the hope that it will be
 useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
 FOR A PARTICULAR PURPOSE. See the full license text in [`LICENSE`](LICENSE).
+
+Bundled web assets (Leaflet, Tailwind CSS, the Inter font) keep their own licenses: see
+[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).

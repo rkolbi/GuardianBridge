@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import datetime
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -95,6 +96,7 @@ class PanelRenderTests(unittest.TestCase):
                  "map-items/api_radio_tab.php", "map-items/map_script.php", "map-items/gateway_maintenance.php",
                  "map-items/nwr_stations.php", "map-items/health_leds.php", "map-items/upload_limits.php",
                  "map-items/weather_alerts.php", "map-items/api_noaa_audio.php", "map-items/api_weather_alert.php",
+                 "map-items/sun_moon.php",
                  "map-items/gb_live.php", "map-items/api_get_chat.php"]
         names += ["map-items/mop_script.php", "map-items/mop_style.php", "map-items/map_app.js", "map-items/mop_app.js"]
         names += sorted(f"map-items/{d}/{f.name}" for d in ("map_tabs", "map_actions", "mop_panels", "mop_actions")
@@ -554,6 +556,58 @@ class PanelRenderTests(unittest.TestCase):
         (data / "api_dashboard_cache.json").unlink(missing_ok=True)
         self.assertEqual(self._json("map-items/api_get_dashboard.php")["weather_info"]["active_alert"], "No active alerts.")
 
+    def test_sun_and_moon_times_in_status_weather_card(self):
+        """Status > Weather & Alerts shows today's sun and moon times from data/sun_moon.json, on
+        the first load and from the live API; nothing when the tables are missing or turned off."""
+        data = self.base / "data"
+        sm = data / "sun_moon.json"
+        self.addCleanup(sm.unlink, missing_ok=True)
+        html = self.render("map.php")
+        self.assertNotIn('id="weather-sun-moon"', html)        # not downloaded yet: no block
+        months = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+        days = [f"{mo:02d}-{d:02d}" for mo in range(1, 13) for d in range(1, months[mo - 1] + 1)]
+        year = int(time.strftime("%Y"))
+        today = time.strftime("%m-%d")                              # no moonset today, one on other days
+        sm.write_text(json.dumps({"lat": 1, "lon": 1, "years": {str(y): {
+            "sun": {k: ["1220", "2135"] for k in days}, "moon": {k: ["1730", None if k == today else "0650"] for k in days}}
+            for y in (year - 1, year, year + 1)}}))
+        html = self.render("map.php")
+        card = html[html.index('id="weather-sun-moon"'):]
+        card = card[:card.index("</div>")]
+        self.assertIn("Sun &amp; Moon Today", card)
+        self.assertRegex(card, r"Sunrise \d{1,2}:\d\d [AP]M · Sunset \d{1,2}:\d\d [AP]M")
+        self.assertRegex(card, r"Moonrise \d{1,2}:\d\d [AP]M")
+        self.assertNotIn("Moonset", card)                      # no moonset in the table that day
+        (data / "api_dashboard_cache.json").unlink(missing_ok=True)
+        api = self._json("map-items/api_get_dashboard.php")
+        self.assertEqual([i[0] for i in api["weather_info"]["sun_moon"]], ["Sunrise", "Sunset", "Moonrise"])
+        # The conversion itself: 12:20 UT on Dec 19 and June 21 in this computer's time zone.
+        out = self._php_eval(
+            "require " + json.dumps(str(self.www / "map-items" / "sun_moon.php")) + ";"
+            "$i = gb_sun_moon_items(" + json.dumps(str(data)) + ", '" + str(year) + "-12-19');"
+            "$j = gb_sun_moon_items(" + json.dumps(str(data)) + ", '" + str(year) + "-06-21');"
+            "echo json_encode([$i, $j, gb_sun_moon_items('/nonexistent')]);")
+        winter, summer, missing = json.loads(out)
+        local = (datetime.datetime(year, 12, 19, 12, 20, tzinfo=datetime.timezone.utc).astimezone(),
+                 datetime.datetime(year, 6, 21, 12, 20, tzinfo=datetime.timezone.utc).astimezone())
+        self.assertEqual(winter[0], ["Sunrise", local[0].strftime("%-I:%M %p")])
+        self.assertEqual(summer[0], ["Sunrise", local[1].strftime("%-I:%M %p")])
+        self.assertEqual(missing, [])
+        # Moon: always rise first, then set, even when the set is earlier in the day.
+        if today != "06-21":
+            self.assertEqual([i[0] for i in summer], ["Sunrise", "Sunset", "Moonrise", "Moonset"])
+            self.assertLess(datetime.datetime.strptime(summer[3][1], "%I:%M %p"), datetime.datetime.strptime(summer[2][1], "%I:%M %p"))
+        # Turned off in Settings: no block
+        env = self.base / ".env"
+        before = env.read_text() if env.exists() else None
+        self.addCleanup(lambda: env.write_text(before) if before is not None else env.unlink(missing_ok=True))
+        env.write_text((before or "") + "\nSUN_MOON_TIMES=False\n")
+        self.assertNotIn('id="weather-sun-moon"', self.render("map.php"))
+        (data / "api_dashboard_cache.json").unlink(missing_ok=True)
+        self.assertEqual(self._json("map-items/api_get_dashboard.php")["weather_info"]["sun_moon"], [])
+        js = (REPO / "www" / "map-items" / "map_app.js").read_text()
+        self.assertIn("weather.sun_moon", js)                   # the live refresh draws it too
+
     def test_weather_radio_button_and_audio_endpoint(self):
         """Both panels offer the button; the endpoint needs a sign-in and streams the receiver's audio."""
         for page in ("map.php", "mop.php"):
@@ -800,16 +854,21 @@ class PanelRenderTests(unittest.TestCase):
         disp.write_text(json.dumps(data))
         rx = self.base / "data" / "same_receiver_status.json"
         rx.write_text(json.dumps({"state": "listening", "frequency_mhz": 162.525, "mode": "manual", "signal": "none",
-                                  "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())}))
+                                  "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()),
+                                  "damaged_headers": 2, "damaged_header": {"at": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()),
+                                                                           "copies": ["ZCZC-WXR-TO<x>"], "recovered": None}}))
         self.addCleanup(rx.unlink)
         html = self.render("map.php")
         bar = html[html.index('id="gb-health-leds"'):html.index('role="tablist"')]
         self.assertRegex(bar, r'class="gb-led gb-led-warn" data-led="noaa"[^>]*>.*?<span class="gb-led-value">No station<')
-        self.assertIn("only static for 15+ minutes", bar)
+        self.assertIn("only static for 5+ minutes", bar)
         status = html[html.index('id="status-content"'):html.index('id="nodes-content"')]
         self.assertIn("NO STATION HEARD", status)
         self.assertIn("162.525 MHz (manual)", status)   # the mode now reaches the readiness card
         radio = html[html.index('id="radio-content"'):html.index('id="settings-content"')]
+        self.assertIn("Alert headers damaged by static: 2;", radio)
+        self.assertIn("could not be read (check weather.gov)", radio)
+        self.assertNotIn("<x>", radio)
         self.assertIn("No station heard: only static", radio)
         self.assertTrue(self._json("map-items/api_get_dashboard.php")["readiness"]["noaa_no_station"])
         self.assertTrue(json.loads(self.render("map-items/api_noaa_audio.php", "status=1"))["no_station"])
@@ -1731,6 +1790,40 @@ class PanelRenderTests(unittest.TestCase):
         token = self._csrf()
         invalid = self._json_post("map-items/api_stock_action.php", f"csrf_token={token}&op=drop_table&item_id=1")
         self.assertFalse(invalid["success"])
+
+    def test_stock_action_reports_what_the_dispatcher_did(self):
+        """The panel waits for the dispatcher's answer: a refused action is not reported as done."""
+        import sqlite3
+        import threading
+        ids = self._seed_stock()
+        db = self.base / "data" / "guardianbridge.db"
+        stop = threading.Event()
+
+        def dispatcher(answer):
+            while not stop.is_set():
+                with sqlite3.connect(db) as conn:
+                    row = conn.execute("SELECT command_id FROM command_jobs WHERE status = 'queued' ORDER BY id DESC LIMIT 1").fetchone()
+                    if row:
+                        conn.execute("UPDATE command_jobs SET status = 'succeeded' WHERE command_id = ?", (row[0],))
+                        conn.execute("INSERT OR REPLACE INTO command_receipts (command_id, source_file, status, details_json, processed_at) "
+                                     "VALUES (?, 'test', 'processed', ?, 0)", (row[0], json.dumps(answer)))
+                        return
+                stop.wait(0.1)
+
+        for answer, expect_ok, text in (({"ok": False, "result": "#%d is not reserved." % ids["gen"]}, False, "not reserved"),
+                                        ({"ok": True, "result": "done"}, True, "reservation cancelled")):
+            stop.clear()
+            worker = threading.Thread(target=dispatcher, args=(answer,))
+            worker.start()
+            try:
+                result = self._json_post("map-items/api_stock_action.php",
+                                         f"csrf_token={self._csrf()}&op=release&item_id={ids['gen']}&panel=mop")
+            finally:
+                stop.set()
+                worker.join()
+            self.assertEqual(result["success"], expect_ok, result)
+            self.assertIn(text, result["message"])
+            self.assertNotIn("pending", result)
 
     def _json_post(self, script, post):
         out = self.render(script, post=post)

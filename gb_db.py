@@ -373,6 +373,20 @@ def init_db():
             """
         )
         conn.execute("CREATE INDEX IF NOT EXISTS idx_stock_events_item ON stock_events(stock_item_id)")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS safety_timers (
+                node_id TEXT PRIMARY KEY,
+                started_at INTEGER NOT NULL,
+                due_at INTEGER NOT NULL,
+                minutes INTEGER NOT NULL,
+                note TEXT NOT NULL DEFAULT '',
+                reminded_at INTEGER,
+                overdue_at INTEGER,
+                sos_at INTEGER
+            )
+            """
+        )
         for table, column, kind in (
             ("welfare_responses", "resolved_at", "INTEGER"),
             ("welfare_responses", "resolved_by", "TEXT"),
@@ -517,13 +531,6 @@ def get_subscribers_revision():
     with _conn() as conn:
         row = conn.execute("SELECT value FROM gb_meta WHERE key = 'subscribers_rev'").fetchone()
     return int(row["value"]) if row else 0
-
-
-def get_subscribers_mtime():
-    ensure_db()
-    with _conn() as conn:
-        row = conn.execute("SELECT MAX(updated_at) AS mtime FROM subscribers").fetchone()
-    return int(row["mtime"] or 0)
 
 
 def load_node_statuses_dict():
@@ -1777,6 +1784,97 @@ def mark_welfare_reminded(check_id, node_ids, now_ts=None):
         )
 
 
+# --- safety timers (dispatcher/safety_timer.py): "check on me in N minutes" -------------------
+
+SAFETY_TIMER_MARKS = ("reminded_at", "overdue_at", "sos_at")
+
+
+def set_safety_timer(node_id, minutes, note="", now_ts=None):
+    """Start (or restart) a member's safety timer. Returns the due time (Unix seconds)."""
+    ensure_db()
+    now_ts = int(now_ts if now_ts is not None else time.time())
+    due = now_ts + int(minutes) * 60
+    with _conn() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO safety_timers (node_id, started_at, due_at, minutes, note) VALUES (?, ?, ?, ?, ?)",
+            (str(node_id), now_ts, due, int(minutes), str(note or "")[:200]),
+        )
+    return due
+
+
+def get_safety_timer(node_id):
+    ensure_db()
+    with _conn() as conn:
+        row = conn.execute("SELECT * FROM safety_timers WHERE node_id = ?", (str(node_id),)).fetchone()
+    return dict(row) if row else None
+
+
+def list_safety_timers():
+    ensure_db()
+    with _conn() as conn:
+        rows = conn.execute("SELECT * FROM safety_timers ORDER BY due_at").fetchall()
+    return [dict(r) for r in rows]
+
+
+def end_safety_timer(node_id):
+    """Remove a member's timer. Returns True if one was running."""
+    ensure_db()
+    with _conn() as conn:
+        return conn.execute("DELETE FROM safety_timers WHERE node_id = ?", (str(node_id),)).rowcount > 0
+
+
+def mark_safety_timer(node_id, field, started_at, now_ts=None):
+    """Record a step (reminded_at, overdue_at, sos_at) once, for this run of the timer only.
+    Returns True if this call recorded it (False: done already, or the timer was restarted/ended)."""
+    if field not in SAFETY_TIMER_MARKS:
+        raise ValueError(f"invalid safety timer field {field!r}")
+    ensure_db()
+    now_ts = int(now_ts if now_ts is not None else time.time())
+    with _conn() as conn:
+        return conn.execute(
+            f"UPDATE safety_timers SET {field} = ? WHERE node_id = ? AND started_at = ? AND {field} IS NULL",
+            (now_ts, str(node_id), int(started_at)),
+        ).rowcount > 0
+
+
+def claim_safety_timer_sos(node_id, started_at, now_ts, retry_after):
+    """Claim this run of the timer for an SOS attempt: sos_at is when the last attempt began. A
+    claim older than retry_after seconds while the timer still exists means that attempt never
+    finished (it failed, or the dispatcher stopped mid-way): it can be claimed again.
+    Returns True if this call claimed it (False: claimed recently, ended, or restarted)."""
+    ensure_db()
+    now_ts = int(now_ts)
+    with _conn() as conn:
+        return conn.execute(
+            "UPDATE safety_timers SET sos_at = ? WHERE node_id = ? AND started_at = ? "
+            "AND (sos_at IS NULL OR sos_at <= ?)",
+            (now_ts, str(node_id), int(started_at), now_ts - int(retry_after)),
+        ).rowcount > 0
+
+
+def safety_timer_run_exists(node_id, started_at):
+    ensure_db()
+    with _conn() as conn:
+        return conn.execute("SELECT 1 FROM safety_timers WHERE node_id = ? AND started_at = ?",
+                            (str(node_id), int(started_at))).fetchone() is not None
+
+
+def node_has_active_sos(node_id):
+    """An open (saved) SOS from this node, by the database (not the in-memory set)."""
+    ensure_db()
+    with _conn() as conn:
+        return conn.execute("SELECT 1 FROM sos_log WHERE active = 1 AND json_extract(data_json, '$.node_id') = ?",
+                            (str(node_id),)).fetchone() is not None
+
+
+def end_safety_timer_run(node_id, started_at):
+    """Remove this run of a member's timer only (not one they started since)."""
+    ensure_db()
+    with _conn() as conn:
+        return conn.execute("DELETE FROM safety_timers WHERE node_id = ? AND started_at = ?",
+                            (str(node_id), int(started_at))).rowcount > 0
+
+
 def close_welfare_check(check_id, closed_by, now_ts=None):
     ensure_db()
     now_ts = int(now_ts if now_ts is not None else time.time())
@@ -1794,10 +1892,12 @@ def close_welfare_check(check_id, closed_by, now_ts=None):
 
 @contextmanager
 def write_transaction():
-    """Nested database helpers share one immediate SQLite transaction."""
+    """Nested database helpers share one immediate SQLite transaction. Used inside another
+    transaction on the same thread it joins that one (BEGIN twice is an SQLite error)."""
     ensure_db()
     with _conn() as conn:
-        conn.execute("BEGIN IMMEDIATE")
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
         yield
 
 

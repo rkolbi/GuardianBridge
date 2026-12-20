@@ -1,6 +1,8 @@
 import logging
+from contextlib import contextmanager
 import re
 import time
+import threading
 from datetime import datetime
 from queue import Empty
 from typing import Any, Dict, Optional
@@ -76,8 +78,32 @@ def send_meshtastic_message(text: str, **kwargs: Any) -> None:
 
     priority=True       -> priority queue (SOS, alerts, admin DMs)
     retry_on_fail=False -> do not queue for retry if delivery fails (routine weather)
+    _urgent=True        -> a short direct notice sent on Meshtastic's alert port (urgent phone
+                           notification), once: no ACK wait, no retry, dropped if held up. Callers
+                           send the full text separately as an ordinary message.
     Text longer than one radio packet is sent as numbered parts.
     """
+    _send_parts(text, kwargs)
+
+
+def _send_part(part: str, kwargs: dict) -> None:
+    progress = getattr(_journal_local, "progress", None)
+    if progress is None:
+        _enqueue_one(part, kwargs)
+        return
+    # Inside command_progress() (a command job): tracked per radio packet. A packet an earlier
+    # attempt saved is skipped; a packet that cannot be saved raises (not queued from memory),
+    # so the job is retried from that packet and is never marked done with messages only in memory.
+    key = (str(kwargs.get("destinationId") or "^all"), part)
+    if progress["skip"].get(key, 0) > 0:
+        progress["skip"][key] -= 1
+        logging.info(f"Already sent before the command was retried; not sent again (to {key[0]}).")
+        return
+    _enqueue_one(part, kwargs)
+    progress["sent"].append(list(key))
+
+
+def _send_parts(text: str, kwargs: dict) -> None:
     parts = split_mesh_text(text)
     if len(parts) > 1:
         full_log = kwargs.pop("text_for_log", text)
@@ -86,10 +112,168 @@ def send_meshtastic_message(text: str, **kwargs: Any) -> None:
             if i == 0:
                 part_kwargs["text_for_log"] = full_log
             else:
+                part_kwargs.pop("_urgent", None)   # one notification, not one per part
                 part_kwargs["suppress_log"] = True  # the chat log shows the whole text once
-            _enqueue_one(part, part_kwargs)
+            _send_part(part, part_kwargs)
         return
-    _enqueue_one(text, kwargs)
+    _send_part(text, kwargs)
+
+
+_journal_local = threading.local()
+
+
+def _as_packets(sent):
+    """Progress kept before 2026-12-20 (e9008f7) listed whole messages; now it lists radio
+    packets. A whole long message becomes its packets, so a retry does not resend them."""
+    packets = []
+    for destination, text in sent:
+        parts = split_mesh_text(text)
+        packets += [[destination, part] for part in parts] if len(parts) > 1 else [[destination, text]]
+    return packets
+
+
+@contextmanager
+def command_progress(already_sent=()):
+    """Within a command job: each radio packet saved for delivery (journaled) is listed in
+    progress["sent"] (destination, packet text); a packet that cannot be saved raises;
+    the ones in already_sent (from an earlier attempt that failed partway) are skipped, so a retry
+    sends only to the recipients that did not get it yet."""
+    from collections import Counter
+    already_sent = _as_packets(already_sent)
+    progress = {"skip": Counter(tuple(k) for k in already_sent), "sent": [list(k) for k in already_sent]}
+    _journal_local.progress = progress
+    try:
+        yield progress
+    finally:
+        _journal_local.progress = None
+
+
+def _journal_failures() -> int:
+    return getattr(_journal_local, "failures", 0)
+
+
+class durable_sends:
+    """with durable_sends() as sent: ...queue messages...; then sent.ok is True only if every
+    message queued in the block on this thread was journaled, so it survives a restart. Callers
+    record "done" only then: a notice that is only in memory may be lost by a restart, and is
+    better sent again on the next run than never."""
+
+    def __enter__(self):
+        self._start = _journal_failures()
+        self.ok = False
+        return self
+
+    def __exit__(self, *exc):
+        self.ok = exc[0] is None and _journal_failures() == self._start
+        return False
+
+
+def note_unsaved() -> None:
+    """Something queued on this thread (an admin email, ...) could not be saved: durable_sends()
+    and send_once() then treat the notice as not saved."""
+    _journal_local.failures = _journal_failures() + 1
+
+
+@contextmanager
+def transactional_sends():
+    """Messages queued inside are journaled in the same database transaction as the caller's
+    own writes (a "sent" mark, a status change): both are saved, or neither. They reach the send
+    queues only after it commits. Anything not saved inside (note_unsaved) rolls it all back."""
+    outer = getattr(_journal_local, "batch", None)
+    batch = [] if outer is None else outer
+    start = _journal_failures()
+    batch_len = len(batch)
+    progress = getattr(_journal_local, "progress", None)   # inside a command job
+    sent_len = len(progress["sent"]) if progress is not None else 0
+    _journal_local.batch = batch
+    try:
+        with gb_db.write_transaction():
+            # A savepoint: nested inside another transactional_sends, a failure here undoes only
+            # this part (its writes and its saved messages), and the outer one can go on.
+            with gb_db._conn() as conn:
+                conn.execute("SAVEPOINT gb_sends")
+            try:
+                yield
+                if _journal_failures() != start:
+                    raise RuntimeError("a notice could not be saved for delivery")
+            except BaseException:
+                try:
+                    with gb_db._conn() as conn:
+                        conn.execute("ROLLBACK TO gb_sends")
+                        conn.execute("RELEASE gb_sends")
+                except Exception:
+                    pass   # the whole transaction rolls back anyway
+                raise
+            with gb_db._conn() as conn:
+                conn.execute("RELEASE gb_sends")
+    except BaseException:
+        # Not saved: these messages will not be sent, and a command job must not count them.
+        del batch[batch_len:]
+        if progress is not None:
+            del progress["sent"][sent_len:]
+        raise
+    finally:
+        _journal_local.batch = outer
+    if outer is None:
+        for job in batch:
+            (core.send_priority_queue if job.get("_priority") else core.send_queue).put(job)
+
+
+RETRY_WAITS = (60, 120, 300, 600, 900)   # then every 15 minutes, until it is saved
+
+
+class NoticeRetries:
+    """When a once-only notice could not be saved: it was sent from memory, stays unrecorded, and
+    is tried again after a growing wait (RETRY_WAITS), as long as it takes. Never recorded unsaved:
+    a restart would lose it. Held in memory: after a restart the notice is simply due again."""
+
+    def __init__(self):
+        self._state = {}   # key -> (failures, next attempt, first attempt)
+
+    def ready(self, key, now_ts=None) -> bool:
+        entry = self._state.get(key)
+        return entry is None or (now_ts if now_ts is not None else time.time()) >= entry[1]
+
+    def waiting(self, key) -> bool:
+        """Sent from memory and not saved yet (whether or not the retry is due)."""
+        return key in self._state
+
+    def first(self, key, default=None):
+        entry = self._state.get(key)
+        return entry[2] if entry else default
+
+    def failed(self, key, now_ts=None, first_ts=None) -> None:
+        now_ts = now_ts if now_ts is not None else time.time()
+        failures, _, first = self._state.get(key, (0, 0, first_ts if first_ts is not None else now_ts))
+        wait = RETRY_WAITS[min(failures, len(RETRY_WAITS) - 1)]
+        self._state[key] = (failures + 1, now_ts + wait, first)
+        logging.error(f"Notice {key} could not be saved for delivery (attempt {failures + 1}); "
+                      f"it was sent from memory and is sent again in {wait // 60} min until it is saved.")
+
+    def done(self, key) -> None:
+        self._state.pop(key, None)
+
+
+def send_once(key, retries, send, record, now_ts=None, first_ts=None) -> bool:
+    """Send a once-only notice (send()) and mark it done (record()) in one transaction. If the
+    database cannot do that, send it from memory now, leave it unmarked and retry later
+    (retries: a NoticeRetries). Returns True once it is marked."""
+    if not retries.ready(key, now_ts):
+        return False
+    try:
+        with transactional_sends():
+            send()
+            record()
+        retries.done(key)
+        return True
+    except Exception as e:
+        logging.error(f"Notice {key}: could not save it with its record ({e}).")
+    retries.failed(key, now_ts, first_ts)
+    try:
+        send()   # from memory: out now, even if a restart could lose it
+    except Exception as e:
+        logging.error(f"Notice {key}: could not queue it either ({e}).", exc_info=True)
+    return False
 
 
 def _enqueue_one(text: str, kwargs: Dict[str, Any]) -> None:
@@ -102,6 +286,8 @@ def _enqueue_one(text: str, kwargs: Dict[str, Any]) -> None:
     kwargs["_paced_mark"] = core.paced_seconds()  # see core.paced_seconds: pacing is not "waiting"
     kwargs["_warn_queue_wait"] = warn_queue_wait
     batch = kwargs.pop("_retry_batch", None)
+    if batch is None:
+        batch = getattr(_journal_local, "batch", None)   # inside transactional_sends()
     if batch is not None:
         # Propagate any failure so the retry transaction rolls back, including earlier parts.
         kwargs["_journal_id"] = gb_db.journal_outgoing_mesh(kwargs, priority, kwargs["_queued_at"])
@@ -111,6 +297,10 @@ def _enqueue_one(text: str, kwargs: Dict[str, Any]) -> None:
         # Journal first, so the message survives a dispatcher restart before it is sent.
         kwargs["_journal_id"] = gb_db.journal_outgoing_mesh(kwargs, priority, kwargs["_queued_at"])
     except Exception as e:
+        _journal_local.failures = _journal_failures() + 1
+        if getattr(_journal_local, "progress", None) is not None:
+            # A command job: not sent from memory (the job is retried and sends it, once, saved).
+            raise RuntimeError(f"message could not be saved for delivery ({e}); the command is retried") from e
         logging.error(f"Could not journal outgoing message (it is still queued in memory): {e}")
     if priority:
         core.send_priority_queue.put(kwargs)
@@ -170,6 +360,7 @@ def _queue_failed_dm(destination_id, text, meta=None, journal_id=None) -> None:
 
 # Pacing is a channel wait, not a delivery deadline. Allow for slow radios and relays.
 ACK_TIMEOUT_SECONDS = 180
+URGENT_MAX_AGE_SECONDS = 15 * 60   # an urgent notice not sent within this is dropped
 JOURNAL_MAX_AGE_SECONDS = 12 * 3600          # messages that are retried until delivered
 JOURNAL_ROUTINE_MAX_AGE_SECONDS = 3600       # routine messages (weather) are stale after an hour
 
@@ -185,8 +376,12 @@ def restore_journaled_messages() -> int:
     restored = dropped = 0
     for row in rows:
         payload = row["payload"]
-        max_age = JOURNAL_MAX_AGE_SECONDS if (payload or {}).get("_retry_on_fail", True) else JOURNAL_ROUTINE_MAX_AGE_SECONDS
-        if not isinstance(payload, dict) or not payload.get("text") or now - float(row["created_at"] or 0) > max_age:
+        scope = payload.get("_scope", "") if isinstance(payload, dict) else ""
+        max_age = (None if isinstance(scope, str) and scope.startswith("sos:") else
+                   JOURNAL_MAX_AGE_SECONDS if isinstance(payload, dict) and payload.get("_retry_on_fail", True)
+                   else JOURNAL_ROUTINE_MAX_AGE_SECONDS)
+        if (not isinstance(payload, dict) or not payload.get("text")
+                or (max_age is not None and now - float(row["created_at"] or 0) > max_age)):
             try:
                 gb_db.delete_outgoing_mesh(row["id"])
             except Exception:
@@ -297,10 +492,6 @@ def _make_delivery_callback(destination_id, text, retry_on_fail, wait_seq=None):
     return onAckNak
 
 
-class ScopeCheckError(Exception):
-    """A storage error, separate from radio failures."""
-
-
 def _radio_send(kwargs: Dict[str, Any], retry_on_fail, wait_seq=None) -> Optional[bool]:
     with core.radio_io_lock:  # never in the middle of a radio settings change
         scope = kwargs.pop("_scope", None)
@@ -311,7 +502,10 @@ def _radio_send(kwargs: Dict[str, Any], retry_on_fail, wait_seq=None) -> Optiona
                 if not gb_db.mesh_message_current(scope, kwargs.get("destinationId")):
                     return None  # cancelled while waiting, no radio or chat log entry
             except Exception as exc:
-                raise ScopeCheckError(scope) from exc
+                # The database could not say whether the incident is still open (e.g. briefly
+                # locked). Send it: a possibly outdated SOS message is far better than a lost one
+                # (raising here dropped the message until the next dispatcher restart).
+                logging.warning(f"Could not check whether {scope} is still current ({exc}); sending anyway.")
             return _radio_send_locked(kwargs, retry_on_fail, wait_seq)
 
 
@@ -322,6 +516,19 @@ def _radio_send_locked(kwargs: Dict[str, Any], retry_on_fail, wait_seq=None) -> 
     """
     iface = core.iface
     destination_id = kwargs.get("destinationId")
+    if kwargs.pop("_urgent", False):
+        from meshtastic.protobuf import portnums_pb2
+
+        # Wake-up notice only: phone apps show it as an urgent notification. The full alert follows
+        # as an ordinary message, so a device or older app that ignores this port loses nothing.
+        iface.sendData(
+            str(kwargs["text"]).encode("utf-8"),
+            destinationId=destination_id,
+            portNum=portnums_pb2.PortNum.ALERT_APP,
+            wantAck=False,
+            channelIndex=kwargs.get("channelIndex", 0),
+        )
+        return False
     if kwargs.pop("_probe", False):
         from meshtastic.protobuf import portnums_pb2
 
@@ -524,11 +731,17 @@ def _is_message_error(e: Exception) -> bool:
 
 def _send_one(kwargs: Dict[str, Any], consecutive_radio_failures: int) -> int:
     """Send one queued message. Returns the updated count of consecutive radio I/O failures."""
+    retry_packet = dict(kwargs)
+    first_queued = retry_packet.get("_first_queued") or retry_packet.get("_queued_at") or time.time()
     journal_id = kwargs.pop("_journal_id", None)
     queued_at = kwargs.pop("_queued_at", None)
     paced_mark = kwargs.pop("_paced_mark", None)  # never passed on to the radio library
     warn_queue_wait = bool(kwargs.pop("_warn_queue_wait", True))
     retry_on_fail = bool(kwargs.pop("_retry_on_fail", True))
+    if kwargs.get("_urgent") and (not isinstance(queued_at, (int, float))
+                                  or time.time() - float(queued_at) > URGENT_MAX_AGE_SECONDS):
+        _forget_journaled(journal_id)   # held up (e.g. by a restart): no late wake-up; the alert
+        return consecutive_radio_failures   # itself is a separate, ordinary message
     retry_meta = {
         "scope": kwargs.get("_scope"),
         "journal_id": journal_id,
@@ -560,6 +773,7 @@ def _send_one(kwargs: Dict[str, Any], consecutive_radio_failures: int) -> int:
     suppress_log = kwargs.pop("suppress_log", False)
 
     tracked = False
+    retain_broadcast = False
     if core.iface:
         try:
             wait_seq = _next_wait_seq()
@@ -569,8 +783,6 @@ def _send_one(kwargs: Dict[str, Any], consecutive_radio_failures: int) -> int:
                 return consecutive_radio_failures
             consecutive_radio_failures = 0
             logging.info(f"Sent: '{text}' -> {destination_id or 'Broadcast'}")
-        except ScopeCheckError:
-            raise
         except Exception as e:
             is_radio_io_error = not _is_message_error(e)
             if is_radio_io_error:
@@ -582,19 +794,35 @@ def _send_one(kwargs: Dict[str, Any], consecutive_radio_failures: int) -> int:
             if destination_id and retry_on_fail and "too big" not in str(e).lower():
                 _queue_failed_dm(destination_id, text, retry_meta, journal_id)
                 journal_id = None
+            elif not destination_id and retry_on_fail and "too big" not in str(e).lower():
+                retain_broadcast = True
             if is_radio_io_error:
                 consecutive_radio_failures += 1
                 if consecutive_radio_failures >= max(1, int(getattr(settings, "RADIO_MAX_CONSECUTIVE_SEND_FAILURES", 5))):
                     core.fatal_radio_failure(f"{consecutive_radio_failures} consecutive send failures: {e}")
-    elif destination_id and retry_on_fail:
-        # Radio not available: keep direct messages for delivery once the node is heard again.
-        _queue_failed_dm(destination_id, text, retry_meta, journal_id)
-        journal_id = None
+    elif retry_on_fail:
+        if destination_id:
+            # Radio not available: keep direct messages for delivery once the node is heard again.
+            _queue_failed_dm(destination_id, text, retry_meta, journal_id)
+            journal_id = None
+        else:
+            retain_broadcast = True
+    if retain_broadcast:
+        if time.time() - first_queued >= JOURNAL_MAX_AGE_SECONDS:
+            _forget_journaled(journal_id)
+            core.record_delivery_result("expired")
+            return consecutive_radio_failures
+        retry_packet["_first_queued"] = first_queued
+        timer = threading.Timer(30, lambda: core.send_queue.put(retry_packet))
+        timer.daemon = True
+        timer.start()
+        if not core.iface:
+            return consecutive_radio_failures
 
-    if not (tracked and retry_on_fail):
+    if not (tracked and retry_on_fail) and not retain_broadcast:
         _forget_journaled(journal_id)
     # Chat logging is best-effort and happens after sending: a DB problem must never stop a message.
-    if not suppress_log:
+    if not suppress_log and not retain_broadcast:
         try:
             core.log_channel_message("GATEWAY", text_for_log, is_dm=(destination_id is not None))
         except Exception as e:
@@ -618,8 +846,10 @@ def broadcast_to_subscribers(
     retry_on_fail: bool = True,
     exclude=None,
     scope=None,
+    urgent: Optional[str] = None,
 ) -> None:
-    """exclude: node ids that must not get this message (e.g. members who sent SUPPRESS)."""
+    """exclude: node ids that must not get this message (e.g. members who sent SUPPRESS).
+    urgent: a short notice sent just before the message on the alert port (urgent notification)."""
     exclude = set(exclude or ())
     with core.subscribers_lock:
         current_subscribers = list(core.subscribers.items())
@@ -627,6 +857,17 @@ def broadcast_to_subscribers(
         if sender_id in exclude:
             continue
         if sub_data.get(subscription_key, False) and not sub_data.get("blocked", False):
+            if urgent:
+                send_meshtastic_message(
+                    urgent,
+                    destinationId=sender_id,
+                    wantAck=False,
+                    priority=priority,
+                    warn_queue_wait=False,
+                    retry_on_fail=False,
+                    _scope=scope,
+                    _urgent=True,
+                )
             send_meshtastic_message(
                 message,
                 destinationId=sender_id,
@@ -745,6 +986,16 @@ def _handle_position_packet(sender: str, decoded: Dict[str, Any]) -> None:
     from .sos import handle_sos_position_update
 
     handle_sos_position_update(sender, lat, lon)
+
+
+def _report_if_emergency(sender: str, text: str) -> None:
+    """Emergency words in a message a capture mode (group chat, stock dialog) takes over."""
+    try:
+        from .commands import _report_possible_emergency
+
+        _report_possible_emergency(sender, text)
+    except Exception as e:
+        logging.error(f"Emergency word check failed for {sender}: {e}")
 
 
 def on_meshtastic_message(packet: Dict[str, Any], interface: Any) -> None:
@@ -891,6 +1142,7 @@ def _route_slow(sender: str, text: str, received_at=None) -> None:
 
         session = in_stock_mode(sender)
         if session and (session.get("step") or command_word not in COMMAND_HANDLERS):
+            _report_if_emergency(sender, text)   # captured by the stock dialog: the admins still hear
             core.enqueue_command(sender, f"stock/>{text}", received_at)
             return
     if is_stock_command:
@@ -905,6 +1157,7 @@ def _route_slow(sender: str, text: str, received_at=None) -> None:
     active_tag_channel = sender_status.get("active_tag_channel")
 
     if active_tag_channel and command_word not in COMMAND_HANDLERS:
+        _report_if_emergency(sender, text)   # goes to the group; "911 fire" must reach the admins too
         logging.info(f"User {sender} is in tag channel '{active_tag_channel}'. Rerouting message.")
         core.enqueue_command(sender, f"tagsend/{active_tag_channel}/{text}", received_at)
         return

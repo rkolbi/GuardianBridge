@@ -331,6 +331,15 @@
             font-size: 0.65rem;
             margin-right: 6px;
         }
+        .pill-timer, .pill-timer-overdue {
+            display: inline-block;
+            border-radius: 999px;
+            padding: 2px 6px;
+            font-size: 0.65rem;
+            margin-right: 6px;
+        }
+        .pill-timer { background: rgba(245, 158, 11, 0.18); border: 1px solid rgba(245, 158, 11, 0.45); color: #fde68a; }
+        .pill-timer-overdue { background: rgba(239, 68, 68, 0.85); border: 1px solid #ef4444; color: #fff; font-weight: 700; }
         .indent { padding-left: 16px; }
         .row-sos-sender { background: rgba(239, 68, 68, 0.12); }
         .row-sos-responder { background: rgba(16, 185, 129, 0.12); }

@@ -124,8 +124,10 @@ class DispatcherTests(unittest.TestCase):
         self.dispatcher.settings.OUTGOING_EMAIL_FILE = os.path.join(self.temp_dir.name, "outgoing_emails.json")
         self.dispatcher.settings.WEATHER_CURRENT_FILE = os.path.join(self.temp_dir.name, "weather_current.json")
         self.dispatcher.settings.WEATHER_FORECAST_FILE = os.path.join(self.temp_dir.name, "weather_forecast.json")
+        self.dispatcher.settings.SUN_MOON_FILE = os.path.join(self.temp_dir.name, "sun_moon.json")
         self.dispatcher.settings.WEATHER_ALERTS_FILE = os.path.join(self.temp_dir.name, "nws_alerts.json")
         self.dispatcher.settings.SAME_ALERTS_FILE = os.path.join(self.temp_dir.name, "same_alerts.json")
+        self.dispatcher.settings.FEMA_ALERTS_FILE = os.path.join(self.temp_dir.name, "fema_alerts.json")
         self.dispatcher.settings.SAME_RECEIVER_STATUS_FILE = os.path.join(self.temp_dir.name, "same_receiver_status.json")
         self.dispatcher.settings.DISPATCHER_STATE_FILE = os.path.join(self.temp_dir.name, "dispatcher_state.json")
         self.dispatcher.settings.DISPATCHER_STATUS_FILE = os.path.join(self.temp_dir.name, "dispatcher_status.json")
@@ -176,11 +178,11 @@ class DispatcherTests(unittest.TestCase):
             sender_id: {"email_send": False}
         }
 
-        resp = self.dispatcher._cmd_send_email(sender_id, "to@x.com/Subject/Body")
+        resp = self.dispatcher._cmd_send_email(sender_id, "to@example.com/Subject/Body")
         self.assertEqual(resp, "You are not authorized to send emails.")
 
         self.dispatcher.core.subscribers[sender_id]["email_send"] = True
-        resp = self.dispatcher._cmd_send_email(sender_id, "to@x.com/Subject/Body")
+        resp = self.dispatcher._cmd_send_email(sender_id, "to@example.com/Subject/Body")
         self.assertTrue(resp.startswith("Email queued."))
 
         queued = self.dispatcher.gb_db.fetch_outgoing_emails()

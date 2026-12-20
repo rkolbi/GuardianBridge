@@ -230,7 +230,8 @@
                 n.longitude || '',
                 n.address_lat || '',
                 n.address_lon || '',
-                n.use_address_coords ? 1 : 0
+                n.use_address_coords ? 1 : 0,
+                n.safety_timer ? `${n.safety_timer.due_at}:${n.safety_timer.overdue ? 1 : 0}` : ''
             ].join('|'));
             parts.sort();
             return `${subscribersMtime}|${parts.join(';')}`;

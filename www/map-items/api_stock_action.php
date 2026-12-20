@@ -52,4 +52,40 @@ try {
 } catch (Throwable $e) {
     error_log('GuardianBridge Warning: stock audit failed: ' . $e->getMessage());
 }
+// Wait briefly for the dispatcher's answer (it picks up panel actions every half second): it
+// may refuse (already returned, not reserved, stock turned off) and then nothing was changed.
+$receipt = null;
+$deadline = microtime(true) + 6.0;
+while (microtime(true) < $deadline) {
+    try {
+        $stmt = gb_db()->prepare('SELECT status, details_json FROM command_receipts WHERE command_id = ? LIMIT 1');
+        $stmt->execute([(string)($result['command_id'] ?? '')]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if ($row && ($row['status'] ?? '') !== 'retrying') {
+            $receipt = $row;
+            break;
+        }
+    } catch (Throwable $e) {
+        error_log('GuardianBridge Warning: stock receipt check failed: ' . $e->getMessage());
+    }
+    usleep(300000);
+}
+if ($receipt === null) {
+    echo json_encode(['success' => true, 'pending' => true,
+        'message' => "#{$item_id}: sent to the dispatcher, not confirmed yet. The list updates when it is done."]);
+    exit;
+}
+$details = json_decode((string)($receipt['details_json'] ?? ''), true);
+$details = is_array($details) ? $details : [];
+if (($receipt['status'] ?? '') === 'interrupted') {
+    echo json_encode(['success' => false,
+        'message' => "#{$item_id}: the dispatcher restarted while doing this. Check the list before repeating it."]);
+    exit;
+}
+if (($receipt['status'] ?? '') !== 'processed' || empty($details['ok'])) {
+    $why = trim((string)($details['result'] ?? $details['exception'] ?? ''));
+    echo json_encode(['success' => false,
+        'message' => "#{$item_id} not changed" . ($why !== '' ? ": {$why}" : '.')]);
+    exit;
+}
 echo json_encode(['success' => true, 'message' => "#{$item_id} {$labels[$op]}. The people involved are told by mesh."]);

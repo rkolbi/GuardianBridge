@@ -92,9 +92,9 @@ def prune(dest_dir: Path, keep_days: int) -> int:
 WWW_DIR = Path("/var/www")
 WWW_FILES = ("map.php", "mop.php", "db.php", "gb_session.php", "gb_login_guard.php")
 SYSTEMD_DIR = Path("/etc/systemd/system")
+APACHE_SITES_DIR = Path("/etc/apache2/sites-enabled")
 SYSTEM_FILES = {
     "system/logrotate.guardianbridge": Path("/etc/logrotate.d/guardianbridge"),
-    "system/apache-000-default.conf": Path("/etc/apache2/sites-enabled/000-default.conf"),
 }
 CODE_SKIP = {".venv", "data", "AutoBackUp", "__pycache__", ".git", ".pytest_cache", "releases", "mock", "firmware"}
 KIT_REQUIRED = ("REBUILD.md", "manifest.txt", "code/opt/GuardianBridge/settings.py", "code/www/map.php",
@@ -111,7 +111,8 @@ def _run(cmd):
 
 
 def build_rebuild_kit(target: Path, base_dir: Path = BASE_DIR, www_dir: Path = WWW_DIR,
-                      systemd_dir: Path = SYSTEMD_DIR, system_files=None, commands=None):
+                      systemd_dir: Path = SYSTEMD_DIR, system_files=None, commands=None,
+                      apache_sites_dir: Path = APACHE_SITES_DIR):
     """Write the rebuild kit to target (0600). Returns (included, missing)."""
     system_files = SYSTEM_FILES if system_files is None else system_files
     commands = commands or {
@@ -169,6 +170,15 @@ def build_rebuild_kit(target: Path, base_dir: Path = BASE_DIR, www_dir: Path = W
                 add_path(f"system/systemd/{p.name}", p)
         for name, p in system_files.items():
             add_path(name, p) if p.exists() else missing.append(name)
+        # Capture the active GuardianBridge site. Fresh installs enable guardianbridge.conf;
+        # older gateways may still use Debian's 000-default.conf. Save the resolved file under
+        # one stable archive name so the rebuild procedure works for either installation.
+        apache_site = next((p for name in ("guardianbridge.conf", "000-default.conf")
+                            if (p := apache_sites_dir / name).exists()), None)
+        if apache_site is not None:
+            add_path("system/apache-site.conf", apache_site.resolve())  # enabled sites are normally symlinks
+        else:
+            missing.append("system/apache-site.conf")
         for name, cmd in commands.items():
             if cmd is None:
                 continue

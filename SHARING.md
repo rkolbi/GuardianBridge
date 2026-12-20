@@ -1,9 +1,9 @@
 # Sharing copy
 
-This directory contains GuardianBridge application source, web assets, tests, and documentation updated from the running installation on December 16, 2026. It is intended for sharing as source code.
+This directory contains GuardianBridge source, tests, web assets and documentation. Local credentials, runtime databases, backups, logs, caches and virtual environments are excluded.
 
-The copy omits the live `.env`, database and SQLite journals, runtime `data/`, automatic backups, releases, mock data, virtual environment, caches, and private key files. The documentation screenshots in `Docs/Images/v1.6/` come from a demo gateway with made-up members, node IDs and phone numbers, positions masked on screen and no map of a real area. The operator runbook uses placeholders for local host and hardware details. Test fixtures use example node IDs and locations.
+The documentation screenshots use a demonstration gateway with example members and masked positions. Review screenshots and configuration examples before adding your own material to a public repository.
 
-To deploy on a fresh Debian-style host, follow `Docs/Guide to Deploying GuardianBridge.md` and run `scripts/install_guardianbridge.sh`. It installs Apache, PHP, the required Python packages, and NOAA RTL-SDR tools. If installation stops, rerun the same checkout with `--resume`. This directory does not contain a working installation's credentials or member records.
+For installation, follow [the deployment guide](Docs/Guide%20to%20Deploying%20GuardianBridge.md). The installer configures Apache, PHP, Python dependencies and NOAA SDR tools.
 
-Bundled web asset licenses are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), with the full license texts in `third_party/licenses/`.
+Third-party licenses are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

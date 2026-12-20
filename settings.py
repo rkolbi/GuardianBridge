@@ -127,6 +127,9 @@ WEATHER_UPDATE_INTERVAL_MINS = _getenv_int("WEATHER_UPDATE_INTERVAL_MINS", 30)
 # Max age (in minutes) for weather observations before they are treated as stale.
 WEATHER_DATA_MAX_AGE_MINUTES = _getenv_int("WEATHER_DATA_MAX_AGE_MINUTES", 120)
 WEATHER_MAX_STATIONS = max(1, _getenv_int("WEATHER_MAX_STATIONS", 5))  # nearest observation stations tried per run
+# Also read each station's raw report (METAR) from NWS: it has a new reading minutes after the
+# station sends it, while api.weather.gov can be an hour or more behind.
+WEATHER_STATION_REPORTS = (os.getenv("WEATHER_STATION_REPORTS", "True") or "True").strip().lower() in ("true", "1", "t", "yes")
 NWS_POINTS_CACHE_FILE = os.path.join(DATA_DIR, "nws_points_cache.json")
 NWS_POINTS_CACHE_HOURS = 24
 # Minutes before a node is considered stale in the UI.
@@ -182,6 +185,10 @@ afternoon_time = os.getenv("FORECAST_AFTERNOON_SEND_TIME", "19:00").strip()
 
 # A list of valid forecast send times, filtering out any empty entries.
 FORECAST_SEND_TIMES = [t for t in [morning_time, afternoon_time] if t]
+# Sunrise/sunset and moonrise/moonset (U.S. Naval Observatory yearly tables, downloaded once a
+# year for LATITUDE/LONGITUDE and used offline) added to the forecast messages.
+SUN_MOON_TIMES = (os.getenv("SUN_MOON_TIMES", "True") or "True").strip().lower() in ("true", "1", "t", "yes")
+SUN_MOON_FILE = os.path.join(DATA_DIR, "sun_moon.json")
 
 
 # --- HTTP Request Configuration (for weather_fetcher.py) ---
@@ -244,6 +251,9 @@ SAME_FIPS_CODES = [c.strip() for c in os.getenv("SAME_FIPS_CODES", "").split(","
 NOAA_SDR_GAIN = (os.getenv("NOAA_SDR_GAIN") or "").strip()  # blank = automatic gain
 NOAA_SDR_PPM = _getenv_int("NOAA_SDR_PPM", 0)
 SAME_ALERTS_FILE = os.path.join(DATA_DIR, "same_alerts.json")
+# Local and state emergency alerts from FEMA's public IPAWS feed (fema_alerts.py), for SAME_FIPS_CODES.
+FEMA_ALERTS_ENABLED = (os.getenv("FEMA_ALERTS_ENABLED") or 'True').strip().lower() in ('true', '1', 't', 'yes')
+FEMA_ALERTS_FILE = os.path.join(DATA_DIR, "fema_alerts.json")
 SAME_RECEIVER_STATUS_FILE = os.path.join(DATA_DIR, "same_receiver_status.json")
 # Live station audio for the MAP/MOP "Weather radio" button (noaa_audio.py). Off = the receiver
 # pipes rtl_fm straight into the decoder exactly as before.
@@ -251,6 +261,13 @@ NOAA_AUDIO_ENABLED = (os.getenv("NOAA_AUDIO_ENABLED") or 'True').strip().lower()
 # Warn when the receiver hears only static (antenna down): see noaa_audio.SignalMonitor.
 NOAA_SIGNAL_CHECK = (os.getenv("NOAA_SIGNAL_CHECK") or 'True').strip().lower() in ('true', '1', 't', 'yes')
 NOAA_AUDIO_SOCKET = os.path.join(DATA_DIR, "noaa_audio.sock")
+# The first message of a new life-threatening warning (tornado, severe thunderstorm, flash flood,
+# extreme wind, tsunami, evacuation, civil danger...) is sent as a Meshtastic alert, which phone
+# apps show as an urgent notification. "critical" (default), "all" (every warning) or "off" (plain
+# text, as before). Tests, watches, statements, reminders and retries are always plain text.
+MESH_URGENT_ALERTS = (os.getenv("MESH_URGENT_ALERTS") or "critical").strip().lower()
+if MESH_URGENT_ALERTS not in ("critical", "all", "off"):
+    MESH_URGENT_ALERTS = "critical"
 
 # --- ADMIN NOTIFICATIONS & CONNECTIVITY ---
 # Extra email addresses for admin notifications (ADMIN-tagged subscribers with an email are always included).
@@ -281,6 +298,10 @@ SOS_DRILL_MAX_MINS = _getenv_int("SOS_DRILL_MAX_MINS", 30)
 WELFARE_REMIND_MINS = _getenv_int("WELFARE_REMIND_MINS", 30)
 # Welfare checks close automatically after this many hours.
 WELFARE_AUTO_CLOSE_HOURS = _getenv_int("WELFARE_AUTO_CLOSE_HOURS", 24)
+# Safety timer (TIMER <min>): remind the member this many minutes before it runs out (0 = no
+# reminder); raise an SOS for them this many minutes after it ran out with no BACK (0 = admins only).
+SAFETY_TIMER_REMIND_MINS = _getenv_int("SAFETY_TIMER_REMIND_MINS", 10)
+SAFETY_TIMER_SOS_AFTER_MINS = _getenv_int("SAFETY_TIMER_SOS_AFTER_MINS", 15)
 
 # --- COMMUNITY STOCK (offer, request, reserve and hand over supplies over the mesh) ---
 STOCK_ENABLED = (os.getenv("STOCK_ENABLED", "True") or "True").strip().lower() in ("true", "1", "t", "yes")

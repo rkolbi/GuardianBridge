@@ -65,6 +65,7 @@ require_once __DIR__ . '/map-items/dispatcher_service_card.php';
 require_once __DIR__ . '/map-items/nwr_stations.php';  // NOAA Weather Radio channels and stations
 require_once __DIR__ . '/map-items/health_leds.php';   // health lights under the page title
 require_once __DIR__ . '/map-items/weather_alerts.php'; // active weather alerts under the lights
+require_once __DIR__ . '/map-items/sun_moon.php'; // sunrise/sunset, moonrise/moonset (Status > Weather)
 require_once __DIR__ . '/map-items/gateway_maintenance.php';  // planned downtime (Dispatcher light)
 require_once __DIR__ . '/map-items/upload_limits.php';  // upload size limits, in plain words
 require_once __DIR__ . '/map-items/gb_live.php';  // live cards: tabs update without reloading
@@ -266,6 +267,7 @@ if (($_GET['view'] ?? '') === 'joinkit') {
 <?php endif; ?>
   <tr><td>wx</td><td>Current weather forecast</td></tr>
   <tr><td>alerts on / off</td><td>Severe weather warnings (on by default)</td></tr>
+  <tr><td>timer 60 / back</td><td>Safety timer: "check on me in 60 min". Send back when safe, or help is called</td></tr>
   <tr><td>suppress / unsuppress</td><td>Stop / restart the repeats of the alerts active now (new alerts and an "ended" message still come)</td></tr>
   <tr><td>weather on / off</td><td>Hourly weather</td></tr>
   <tr><td>forecasts on / off</td><td>Morning and evening forecasts</td></tr>
@@ -650,7 +652,7 @@ $manageable_settings = [
     'TRASH_FOLDER_NAME', 'MAX_EMAIL_BODY_LEN', 'STALE_NODE_MINUTES',
     'POLLING_INTERVAL_MS', 'CHAT_POLLING_INTERVAL_MS',
     'WEATHER_ALERT_INTERVAL_MINS', 'WEATHER_UPDATE_INTERVAL_MINS', 'WEATHER_DATA_MAX_AGE_MINUTES',
-    'FORECAST_MORNING_SEND_TIME', 'FORECAST_AFTERNOON_SEND_TIME',
+    'FORECAST_MORNING_SEND_TIME', 'FORECAST_AFTERNOON_SEND_TIME', 'SUN_MOON_TIMES',
     // New SOS Settings
     'SOS_EMAIL_ENABLED', 'SOS_EMAIL_RECIPIENTS',
     'SOSM_EMAIL_ENABLED', 'SOSM_EMAIL_RECIPIENTS',
@@ -1257,6 +1259,7 @@ $weather_age_label = format_age_string($weather_age_seconds);
 $weather_station_id = $weather_current['station_id'] ?? null;
 $weather_forecast_period = gb_pick_forecast_period($weather_forecast);
 $weather_forecast_summary = gb_format_forecast_summary($weather_forecast_period);
+$weather_sun_moon = strtolower((string)($settings['SUN_MOON_TIMES'] ?? 'True')) !== 'false' ? gb_sun_moon_items($data_dir) : [];
 $db_counts = [
     'dispatcher_jobs' => count($dispatcher_jobs),
     'outgoing_emails' => count($outgoing_emails),
@@ -1273,7 +1276,7 @@ $setting_descriptions = [
     'SERVER_NAME' => 'Server identity shown by the mesh hello/hi command response.',
     'SERVER_VERSION' => 'Server software version shown by the mesh hello/hi command response.',
     'MESHTASTIC_PORT' => "Device path for the Meshtastic radio (e.g., /dev/ttyUSB0). Set to 'None' for auto-detection.",
-    'EMAIL_USER' => 'The full email address for the gateway (e.g., your-gateway@gmail.com).',
+    'EMAIL_USER' => 'The full email address for the gateway (e.g., your-gateway@example.com).',
     'EMAIL_PASS' => 'The 16-character "App Password" for the email account, not your main password.',
     'SMTP_SERVER' => 'SMTP server for outgoing emails (e.g., smtp.gmail.com).',
     'SMTP_PORT' => 'SMTP server port, typically 587 (STARTTLS).',
@@ -1289,6 +1292,7 @@ $setting_descriptions = [
     'WEATHER_DATA_MAX_AGE_MINUTES' => 'Max age (minutes) before weather data is marked stale or skipped.',
     'FORECAST_MORNING_SEND_TIME' => 'Time to broadcast the morning forecast (24-hour format, e.g., 07:00).',
     'FORECAST_AFTERNOON_SEND_TIME' => 'Time to broadcast the afternoon forecast (24-hour format, e.g., 16:30).',
+    'SUN_MOON_TIMES' => 'Add sunrise/sunset and moonrise/moonset to the forecast broadcasts and the wx reply. Times come from the U.S. Naval Observatory, downloaded once a year for the gateway location and kept for offline use. Restart the dispatcher after changing.',
     'COMMAND_BURST_LIMIT' => 'Max commands per sender within the burst window. Set to 0 to disable burst limiting.',
     'COMMAND_BURST_WINDOW_SECONDS' => 'Burst window size in seconds for command limiting.',
     'COMMAND_COOLDOWN_SECONDS' => 'Minimum delay between accepted commands from the same sender. Set to 0 to disable.',

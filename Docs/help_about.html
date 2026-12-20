@@ -34,7 +34,7 @@
 <p><strong>Incident numbers:</strong> If the alert shows <strong>[#42]</strong>, send <code>ACK 42</code> when you have seen it or <code>RESPONDING 42</code> when you are on your way. The rows in <code>active</code> are numbered by position. Use the ID after # in the alert or responder menu.</p>
 <p>When several incidents are open, <code>ACK</code> alone lists their IDs. With one open, it acknowledges that incident immediately. An expired ID is rejected. Refresh the panel and verify the sender before trying again.</p>
 <p><strong>Stand-down:</strong> Match the sender and ID on <strong>Clear SOS #ID</strong> or <strong>STAND DOWN #ID</strong>. Confirm closure on the refreshed screen. A queued command can be rejected if the incident has changed. Silencing a browser alarm sends no radio acknowledgment.</p>
-<p>GuardianBridge connects the Meshtastic radio mesh to SOS response, weather alerts and email, and keeps working when the internet is down. Consult the operator guide for your installation.</p>
+<p>GuardianBridge connects the Meshtastic radio mesh to SOS response, NWS and FEMA alerts, optional NOAA Weather Radio reception, and email. Mesh messaging and the NOAA receiver can keep working when the internet is down. The full printable guide is <code>/opt/GuardianBridge/Docs/OPERATOR_RUNBOOK.md</code>.</p>
 
 <h3>Is it working?</h3>
 <ul>
@@ -59,6 +59,7 @@
   <li><code>SOS</code>, <code>SOSM</code> (medical), <code>SOSF</code> (fire), <code>SOSP</code> (police) + optional text: alert responders with location. <code>CLEAR</code> ends it.</li>
   <li><code>Y</code> / <code>OK</code>: answer an SOS check-in or a welfare check. <code>HELP</code> during a welfare check raises an SOS.</li>
   <li><code>SOS TEST</code>: with no active incident, non-admins get a link test and admins start a drill. Only TEST or DRILL by itself after the SOS code selects test mode.</li>
+  <li><code>timer &lt;minutes&gt; [note]</code>: safety timer ("check on me"). Without <code>back</code> in time, the admins are alerted, then an SOS is raised for you. <code>back</code> ends a running timer; if an SOS is already open, send <code>CLEAR</code> when safe.</li>
   <li><code>suppress</code>: stop the repeats of the weather alerts active now (for you only; new alerts and one "ended" message still come). <code>unsuppress</code>: repeats back on.</li>
   <li><code>gateway</code>: gateway status. <code>wx</code>: forecast. <code>status</code>: your settings. <code>help</code> or <code>?</code>: commands (on slow presets a short list; <code>? more</code> for all).</li>
   <li>Responders: <code>ACK</code>, <code>RESPONDING</code>, <code>active</code>.</li>
@@ -74,7 +75,7 @@
 
 <h3>Emergency tools</h3>
 <ul>
-  <li data-feature="stock"><strong>Stock tab (community stock):</strong> members send <code>STOCK</code> to offer spare supplies, tools or help, post needs (<code>STOCK NEED</code>), reserve an offer (<code>STOCK RESERVE 12</code>, held 4 hours) and confirm pickup (<code>STOCK CLAIM 12</code>); borrowed items are tracked until <code>STOCK RETURN</code>. Listings never show addresses or owners' names; pickup notes go only to the holder. <code>STOCK HAVE 13</code> tells a requester you can help; <code>STOCK RENEW 12</code> lists an expired offer again. Holders are reminded 30 minutes before a reservation ends; overdue borrowed items are flagged once to both people; picking up an item closes the matching request. The tab (also in MOP: Stock button, plus a summary in the status panel) refreshes every 30 s and shows offers, reservations (amber when ending soon), borrowed items (red when overdue), open needs and history, with search, filters and Mark picked up / Cancel reservation / Mark returned / Not returned / Remove; the people involved are told by mesh. SOS, OK and HELP always work, also in stock mode. Settings: Settings &gt; Community Stock (including words that may not be listed).</li>
+  <li data-feature="stock"><strong>Stock tab (community stock):</strong> members send <code>STOCK</code> to offer supplies, tools or help, post needs (<code>STOCK NEED</code>), reserve an offer (<code>STOCK RESERVE 12</code>, held 4 hours) and confirm pickup (<code>STOCK CLAIM 12</code>); borrowed items are tracked until <code>STOCK RETURN</code>. Member radio offer lists hide owner names and pickup notes. The holder receives those details after reserving; signed-in MAP/MOP operators can also see them. A <code>STOCK INFO</code> reply for a need shows the requester's radio name and node ID so a member can offer help. <code>STOCK HAVE 13</code> tells a requester you can help; <code>STOCK RENEW 12</code> lists an expired offer again. Holders are reminded 30 minutes before a reservation ends; overdue borrowed items are flagged once to both people; picking up an item closes a matching request. The tab (also in MOP: Stock button, plus a summary in the status panel) refreshes every 30 s and shows offers, reservations, borrowed items, open needs and history, with search, filters and Mark picked up / Cancel reservation / Mark returned / Not returned / Remove. The people involved are told by mesh. SOS, CLEAR, ACK, OK, HELP, TIMER and BACK also work in stock mode. Settings: Settings &gt; Community Stock.</li>
   <li><strong>Welfare tab:</strong> track OK, HELP, HELP RESOLVED and no answer. Clearing a live SOS during an open check records who cleared it and when, preserving the HELP time. It does not count as a personal OK. The default reminder is at 30 minutes and automatic closure at 24 hours. Closing freezes the report and cancels pending prompts. Any active SOS still needs separate clearance.</li>
   <li><strong>Paper roster</strong> (button in the Welfare tab): one printout of everyone's phones, address, coordinates and emergency contact, the responders for each SOS type, the mesh settings and what to do if the gateway is down. Keep it in the go-bag, private; reprint when people or details change.</li>
   <li><strong>Join Kit</strong> (button in the Welfare tab): a printable page with the channel QR code, gateway node and command card for new users. Keep printed copies private.</li>
@@ -117,13 +118,15 @@
 <h3>When the internet is down</h3>
 <ul>
   <li>SOS, check-ins and mesh messages keep working. Email is queued until the internet returns.</li>
-  <li>NWS alerts stop; NOAA Weather Radio alerts continue if the RTL-SDR dongle is attached (Radio tab &gt; NOAA Weather Radio receiver).</li>
+  <li>Fresh NWS and FEMA alerts stop; NOAA Weather Radio alerts continue if the RTL-SDR dongle is attached (Radio tab &gt; NOAA Weather Radio receiver).</li>
   <li>Weather updates still go out on schedule with the last reading, labelled "Last reading ... (as of 9:00 AM)" once it is more than 2 hours old.</li>
 </ul>
 
 <h3>NOAA Weather Radio station</h3>
 <ul>
-  <li><strong>NOAA light amber "No station":</strong> the receiver has heard only static for 15 minutes, so radio alerts will not arrive. Check the antenna (vertical, clear of metal) and cable, then <strong>Scan now</strong>; the Weather radio button lets you hear what it hears. Admins are told once, and again when the station is back.</li>
+  <li><strong>Installed receiver:</strong> an RTL-SDR dongle (tested with an RTL-SDR Blog V3) tunes one NOAA Weather Radio channel between 162.400 and 162.550 MHz; confirm the current station and SAME county codes in MAP &gt; Radio.</li>
+  <li><strong>NOAA light amber "No station":</strong> the receiver has heard only static for 5 minutes, so radio alerts will not arrive. Check the antenna (vertical, clear of metal) and cable, then <strong>Scan now</strong>; the Weather radio button lets you hear what it hears. Admins are told once, and again when the station is back.</li>
+  <li><strong>Alert headers damaged by static</strong> (MAP &gt; Radio, NOAA card): each alert header is sent 3 times. When no two copies match, the receiver compares them character by character, or uses one complete copy that passes strict checks, so the alert still goes out. If none can be read, admins are told to check weather.gov.</li>
   <li><strong>Station frequency:</strong> <strong>Auto</strong> listens to the strongest of the 7 NOAA channels, which is not always your county's assigned transmitter; or choose a channel (162.400 to 162.550 MHz).</li>
   <li><strong>&minus;0.001 / +0.001</strong> fine-tune a chosen channel (at most 0.010 MHz off) when a near station sounds weak: dongles are often slightly off frequency.</li>
   <li><strong>Stations near this gateway</strong>: the nearest transmitters from the <a href="https://www.weather.gov/nwr/station_listing" target="_blank" rel="noopener noreferrer">NWS station listing</a> with the counties and SAME codes each serves; "use" picks one. "All stations by state" shows the whole listing, also without internet (refreshed weekly).</li>
@@ -133,6 +136,7 @@
 </ul>
 
 <h3>Weather radio (listen live)</h3>
+<p>Monitor the NOAA Weather Radio station audio from either MAP or MOP while signed in.</p>
 <ul>
   <li>The <strong>&#128251; Weather radio</strong> button (MAP: top right, next to Logout; MOP: operator bar, next to Log Off) plays the NOAA station the receiver is tuned to. Click again to stop.</li>
   <li>Green = playing (a few seconds behind live). Amber = no audio: hover for the reason (no dongle, scanning, receiver stopped); it retries by itself.</li>

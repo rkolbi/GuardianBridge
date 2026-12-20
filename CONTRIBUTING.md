@@ -1,22 +1,18 @@
 # Contributing to GuardianBridge
 
-First off, thank you for considering contributing to GuardianBridge! We welcome any and all contributions, from simple bug reports to new feature ideas.
+Thank you for helping improve GuardianBridge. Bug reports, documentation corrections, tests and focused code changes are welcome.
 
-### A Note on Current Maintainer Availability
+### Maintainer availability
 
-GuardianBridge is currently a passion project maintained by a single developer in their spare time. While all contributions are highly encouraged and deeply appreciated, please be aware that there may be a delay in reviewing and merging pull requests.
-
-This is simply due to time constraints, and any delays are not a reflection of the value of your contribution. Your effort is valued, and your patience is greatly appreciated.
-
-The best way to get started is by **opening** an issue to discuss your proposed **changes or feature ideas first.** This helps ensure we're aligned before you invest significant time in development.
+GuardianBridge is maintained by one developer in spare time, so reviews may take a while. For a substantial change, open an issue first to agree on the scope before investing in an implementation.
 
 ## How Can I Contribute?
 
 ### Reporting Bugs
 
-If you think you've found a bug, please check the existing [Issues](https://github.com/rkolbi/GuardianBridge/issues) to see if it has already been reported. If not, please open a new issue.
+Check the existing [issues](https://github.com/rkolbi/GuardianBridge/issues) before opening a report.
 
-When reporting a bug, please include as much detail as possible:
+Include enough detail to reproduce and assess the problem:
 
 - A clear and descriptive title.
 - Steps to reproduce the bug.
@@ -26,11 +22,11 @@ When reporting a bug, please include as much detail as possible:
 
 ### Suggesting Enhancements
 
-If you have an idea for a new feature or an improvement to an existing one, please open an issue to start a discussion. This allows us to coordinate efforts and ensure your idea aligns with the project's goals before you spend time on implementation.
+Open an issue with the use case, expected behavior and any operational tradeoffs. This helps keep changes aligned with the needs of the gateway and its operators.
 
 ### Submitting Code Changes
 
-If you'd like to contribute code to fix a bug or add a new feature, the general workflow is:
+For a code change:
 
 1. **Fork the repository** to your own GitHub account.
 2. **Create a new branch** for your changes (e.g., `feature/add-new-widget` or `fix/broadcast-bug`).
@@ -38,7 +34,7 @@ If you'd like to contribute code to fix a bug or add a new feature, the general 
 4. **Test your changes** thoroughly to ensure they work as expected and don't introduce new problems.
 5. **Submit a Pull Request** (PR) against the intended upstream branch. Please provide a clear description of the problem you are solving and the changes you have made.
 
-We will review your pull request as soon as possible.
+Describe the problem, your approach and the checks you ran in the pull request.
 
 ## Verify changes before review
 
@@ -64,7 +60,7 @@ Report the commands you ran and any skipped checks. Include regression coverage 
 
 ## Keeping documentation aligned
 
-- Update the root README and its copy in `Docs/` together. Adjust relative links for each directory. Keep both contributing guides in sync.
+- Keep the root README and the `Docs/README.md` index aligned. `Docs/CONTRIBUTING.md` links to this guide; it is not a second copy.
 - Check `Docs/QUICK_REFERENCE.md`, `Docs/OPERATOR_RUNBOOK.md` and `Docs/help_about.html` whenever a radio command changes. MAP loads the help file as an HTML fragment. Preserve the stock feature attribute.
 - Document schema migrations and changes to stored messages in `Docs/ARCHITECTURE.md`, the deployment guide and `UPDATES.md`. Distinguish the configured software version from the deployment date.
 - Verify local links and screenshot paths on a case-sensitive filesystem. Use demo data in screenshots and keep historical release notes labeled by version.

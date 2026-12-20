@@ -202,6 +202,13 @@ text-lg">●</span> Weather Fetcher Cron (Last run: ' . get_file_age_string($wea
                             <h3 class="font-semibold text-lg text-cyan-400">Forecast</h3>
                             <p class="text-slate-300 mt-1"><?= htmlspecialchars($weather_forecast_summary) ?></p>
                         </div>
+                        <?php if (!empty($weather_sun_moon)): $gb_sm = fn($kind) => implode(' · ', array_map(fn($i) => htmlspecialchars($i[0] . ' ' . $i[1]), array_filter($weather_sun_moon, fn($i) => strpos($i[0], $kind) === 0))); ?>
+                        <div class="mt-4" id="weather-sun-moon">
+                            <h3 class="font-semibold text-lg text-amber-300">Sun &amp; Moon Today</h3>
+                            <p class="text-slate-300 mt-1">&#9728;&#65038; <?= $gb_sm('Sun') ?></p>
+                            <p class="text-slate-300">&#9790; <?= $gb_sm('Moon') ?: 'No moonrise or moonset today' ?></p>
+                        </div>
+                        <?php endif; ?>
                         <div class="mt-4">
                             <h3 class="font-semibold text-lg text-yellow-400">Active Weather Alerts</h3>
                             <?php if (!empty($gb_wx['alerts'])): ?>

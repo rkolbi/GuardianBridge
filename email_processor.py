@@ -50,6 +50,14 @@ logging.basicConfig(level=getattr(logging, settings.LOG_LEVEL, "INFO"), format="
 
 VALID_COMMANDS = {"subscribe", "unsubscribe", "alerts on", "alerts off", "weather on", "weather off", "forecasts on", "forecasts off", "status", "help", "?", "name"}
 
+def _prune_quarantine():
+    """Keep the quarantine to OUTGOING_EMAIL_QUARANTINE_MAX rows. A failure here loses nothing."""
+    try:
+        gb_db.prune_outgoing_email_quarantine(settings.OUTGOING_EMAIL_QUARANTINE_MAX)
+    except Exception as e:
+        logging.error(f"Could not prune the email quarantine: {e}")
+
+
 def record_email_result(direction, ok, error=None, now=None):
     """Remember whether sending ("send") or checking mail ("receive") worked, for the
     dispatcher's health check and the MAP readiness card. Never raises."""
@@ -534,11 +542,13 @@ def send_pending_outgoing_emails():
                         )
                         try:
                             gb_db.add_outgoing_email_quarantine(msg_data, reason)
-                            gb_db.prune_outgoing_email_quarantine(settings.OUTGOING_EMAIL_QUARANTINE_MAX)
                         except Exception as e:
-                            logging.error("Failed to quarantine invalid outgoing email: %s", e, exc_info=True)
+                            # Kept in the queue: removed only once it is safely in the quarantine.
+                            logging.error("Failed to quarantine invalid outgoing email (kept in the queue): %s", e, exc_info=True)
+                            continue
                         if msg_data.get("id"):
                             invalid_ids.append(msg_data["id"])
+                        _prune_quarantine()
                         continue
 
                     sender_info = subscribers.get(sender_node_id, {})
@@ -616,11 +626,12 @@ def send_pending_outgoing_emails():
                         logging.error(f"Email to {recipient} refused {attempts} times; moved to the quarantine: {e}")
                         try:
                             gb_db.add_outgoing_email_quarantine(msg_data, f"refused {attempts} times: {e}"[:300])
-                            gb_db.prune_outgoing_email_quarantine(settings.OUTGOING_EMAIL_QUARANTINE_MAX)
-                            invalid_ids.append(msg_data["id"])
-                            send_failures.pop(row_key, None)
                         except Exception as qe:
                             logging.error("Failed to quarantine refused outgoing email: %s", qe, exc_info=True)
+                            continue
+                        invalid_ids.append(msg_data["id"])
+                        send_failures.pop(row_key, None)
+                        _prune_quarantine()
                         continue
                     send_failures.pop(str(msg_data.get("id")), None)
                     logging.info(f"Sent email from {sender_name} to {recipient}")

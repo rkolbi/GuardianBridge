@@ -121,6 +121,7 @@ function gb_active_weather_alerts($data_dir, $now = null) {
     $sources = [
         ['path' => $data_dir . '/nws_alerts.json', 'source' => 'NWS'],
         ['path' => $data_dir . '/same_alerts.json', 'source' => 'NOAA Weather Radio'],
+        ['path' => $data_dir . '/fema_alerts.json', 'source' => 'FEMA'],   // local officials (fema_alerts.py)
     ];
     $alerts = [];
     $seen = [];
@@ -219,6 +220,7 @@ function gb_weather_alert_detail($data_dir, $key, $now = null) {
     $sources = [
         ['path' => $data_dir . '/nws_alerts.json', 'source' => 'NWS'],
         ['path' => $data_dir . '/same_alerts.json', 'source' => 'NOAA Weather Radio'],
+        ['path' => $data_dir . '/fema_alerts.json', 'source' => 'FEMA'],   // local officials (fema_alerts.py)
     ];
     $str = function ($v, $max = 8000) {
         if (!is_string($v)) {
@@ -241,11 +243,11 @@ function gb_weather_alert_detail($data_dir, $key, $now = null) {
                 return null;  // over
             }
             $ts = function ($field) use ($a) { $t = gb_wx_time($a[$field] ?? null); return $t === null ? null : $t; };
-            $is_radio = $src['source'] !== 'NWS';
+            $is_radio = $src['source'] === 'NOAA Weather Radio';   // NWS and FEMA alerts carry the full text
             $locations = is_array($a['locations'] ?? null) ? array_values(array_filter(array_map('strval', $a['locations']))) : [];
             return [
                 'key' => $key,
-                'source' => $is_radio ? 'NOAA Weather Radio' : 'NWS',
+                'source' => $src['source'],
                 'event' => $str($a['event'] ?? '', 200),
                 'headline' => $str($a['headline'] ?? '', 500),
                 'nws_headline' => $str($a['nws_headline'] ?? '', 500),

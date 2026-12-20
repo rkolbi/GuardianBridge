@@ -20,7 +20,7 @@ Yes/no settings accept `True`/`False`, `1`/`0` or `yes`/`no`. Times are 24-hour 
 | Setting | Default | MAP | What it does |
 |---|---|---|---|
 | `ADMIN_USERNAME` | (none) | | MAP sign-in name. The installer sets it. |
-| `ADMIN_PASSWORD_HASH` | (none) | | bcrypt hash of the MAP password. Change the password in MAP > Settings rather than editing this. |
+| `ADMIN_PASSWORD_HASH` | (none) | | PHP `password_hash()` value for the MAP password. The installer sets it; to change the password, generate a new hash (MAP > Settings shows the command, `php -r "echo password_hash('…', PASSWORD_DEFAULT);"`) and replace this value in `.env`. MAP has no form that changes it. |
 | `POLLING_INTERVAL_MS` | 5000 | MAP | How often MAP and MOP fetch status and the map, in milliseconds (minimum 1000). |
 | `CHAT_POLLING_INTERVAL_MS` | 1000 | MAP | How often the chat view checks for new messages, in milliseconds (minimum 500). |
 | `STALE_NODE_MINUTES` | 120 | MAP | A radio not heard for this long is shown as stale. |
@@ -80,21 +80,25 @@ Leave these at their defaults unless a support conversation says otherwise.
 |---|---|---|
 | `WELFARE_REMIND_MINS` | 30 | Remind people who have not answered a welfare check after this many minutes. 0 sends no reminder. |
 | `WELFARE_AUTO_CLOSE_HOURS` | 24 | A welfare check closes by itself after this many hours. |
+| `SAFETY_TIMER_REMIND_MINS` | 10 | Safety timer (`timer <min>`): remind the member this many minutes before it runs out. 0 sends no reminder. |
+| `SAFETY_TIMER_SOS_AFTER_MINS` | 15 | Raise an SOS for the member this many minutes after their safety timer ran out with no `back`. 0 = only the admin notice. |
 
 ## Weather (internet)
 
 | Setting | Default | MAP | What it does |
 |---|---|---|---|
-| `WEATHER_ALERT_INTERVAL_MINS` | 15 | MAP | How often an ongoing NWS alert is sent again. |
+| `WEATHER_ALERT_INTERVAL_MINS` | 15 | MAP | How often an ongoing alert is sent again. |
 | `WEATHER_UPDATE_INTERVAL_MINS` | 30 | MAP | How often current conditions are broadcast. |
-| `WEATHER_DATA_MAX_AGE_MINUTES` | 120 | MAP | Weather older than this is treated as stale and not broadcast. |
+| `WEATHER_DATA_MAX_AGE_MINUTES` | 120 | MAP | The weather fetcher skips a station's reading older than this and tries the next station (`WEATHER_MAX_STATIONS`); the panels mark weather data older than this as stale. Separately, the dispatcher labels an observation older than two hours with its observation time ("Last reading: … (as of 9:00 AM)"). |
 | `WEATHER_MAX_STATIONS` | 5 | | Nearest NWS observation stations tried, in order, each run. |
+| `WEATHER_STATION_REPORTS` | True | | Also read each station's raw report (METAR) from NWS, which has a new reading minutes after the station sends it; api.weather.gov can be an hour or more behind. The newer reading is used. |
 | `FORECAST_MORNING_SEND_TIME` | 07:00 | MAP | Time of the morning forecast broadcast. Blank sends none. |
 | `FORECAST_AFTERNOON_SEND_TIME` | 19:00 | MAP | Time of the evening forecast broadcast. Blank sends none. |
+| `SUN_MOON_TIMES` | True | MAP | Sunrise/sunset and moonrise/moonset in the forecast broadcasts (morning: today's; evening: tomorrow's) and the `wx` reply (today's; tomorrow's from 5 PM). Not in the regular current-weather messages. U.S. Naval Observatory yearly tables for `LATITUDE`/`LONGITUDE`, downloaded once a year (next year's in December) into `data/sun_moon.json` and used offline. Restart the dispatcher after changing. |
 
 ## NOAA Weather Radio receiver (RTL-SDR)
 
-MAP edits these on the **Radio** tab, NOAA card.
+The receiver is tested with an **RTL-SDR Blog V3** dongle. It tunes one of the seven NOAA Weather Radio channels, **162.400 to 162.550 MHz** in 25 kHz steps; check MAP > Radio for the active value before making a change. MAP edits the receiver settings on the **Radio** tab, NOAA card. Other compatible RTL-SDR dongles may need different gain or frequency correction values.
 
 | Setting | Default | MAP | What it does |
 |---|---|---|---|
@@ -102,10 +106,12 @@ MAP edits these on the **Radio** tab, NOAA card.
 | `NOAA_FREQUENCY_MODE` | auto | MAP | `auto` scans and uses the strongest station; `manual` always uses `NOAA_FREQUENCY_MHZ`. |
 | `NOAA_FREQUENCY_MHZ` | (none) | MAP | Station frequency for manual mode (162.400 to 162.550). |
 | `SAME_FIPS_CODES` | (none) | MAP | Comma-separated SAME location codes to accept, such as `019163`. Blank accepts every alert heard. |
+| `FEMA_ALERTS_ENABLED` | True | | Local and state emergency alerts (evacuations, civil emergencies...) from FEMA's public IPAWS feed, for `SAME_FIPS_CODES` (off while that is blank). Needs internet. |
 | `NOAA_SDR_GAIN` | automatic | | Fixed receiver gain in dB, for example `30`. Blank lets the dongle choose. Try a value if the station is weak or noisy. |
 | `NOAA_SDR_PPM` | 0 | | Frequency correction for the dongle in parts per million. Only needed for a dongle that is off frequency. |
 | `NOAA_AUDIO_ENABLED` | True | | Live station audio for the **Weather radio** button in MAP and MOP. |
-| `NOAA_SIGNAL_CHECK` | True | | Warn admins when the receiver hears only static for 15 minutes or more (antenna problem). |
+| `NOAA_SIGNAL_CHECK` | True | | Warn admins when the receiver hears only static for 5 minutes or more (antenna problem). |
+| `MESH_URGENT_ALERTS` | critical | | A new life-threatening warning (tornado, severe thunderstorm, flash flood, extreme wind, tsunami, evacuation, civil danger and similar) is preceded by a short notice on Meshtastic's alert port, which phone apps show as an urgent notification; the full alert follows as an ordinary message, as before. `all` = every warning, `off` = no notice. Restart the dispatcher after changing it. |
 
 ## Email gateway
 
@@ -142,7 +148,7 @@ MAP edits these on the **Radio** tab, NOAA card.
 
 | Setting | Default | MAP | What it does |
 |---|---|---|---|
-| `STOCK_ENABLED` | True | MAP | Turns community stock on or off. When off, the Stock tab and commands disappear. |
+| `STOCK_ENABLED` | True | MAP | Turns community stock on or off within about a minute, without a dispatcher restart. When off, the Stock tab and commands disappear; existing listings and reservations are retained for later. |
 | `STOCK_RESERVE_HOURS` | 4 | MAP | How long a reservation is held before the item is available again. |
 | `STOCK_OFFER_HOURS` | 24 | MAP | How long an offer is listed when the member does not say. |
 | `STOCK_NEED_HOURS` | 72 | MAP | How long a request stays open when the member does not say. |

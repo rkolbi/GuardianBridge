@@ -1,6 +1,6 @@
 # Rebuilding the GuardianBridge gateway on new hardware
 
-**Version 1.6 · December 15, 2026** · [Deployment guide](Guide%20to%20Deploying%20GuardianBridge.md)
+**Version 1.6 · Updated December 20, 2026** · [Deployment guide](Guide%20to%20Deploying%20GuardianBridge.md)
 
 Use this for replacement hardware. Keep the original gateway offline during cutover to prevent two dispatchers from serving the same identity. Check the manifest for missing items. A Git checkout alone does not include member records, credentials or radio keys.
 
@@ -81,10 +81,20 @@ sudo install -d -o www-data -g www-data -m 700 /var/lib/guardianbridge /var/lib/
 
 ```bash
 sudo cp -a code/www/. /var/www/                  # this gateway's web root is /var/www
-sudo cp system/apache-000-default.conf /etc/apache2/sites-available/000-default.conf
-sudo systemctl reload apache2
 apache2ctl -M | grep php_module   # mod_php (enabled by libapache2-mod-php); its settings: /etc/php/*/apache2/php.ini
 ```
+
+The current kit saves the active Apache site as `system/apache-site.conf` (whether the original gateway used `guardianbridge.conf` or `000-default.conf`). Inspect it, then install it under the GuardianBridge site name and enable it:
+
+```bash
+sudo install -m 0644 system/apache-site.conf /etc/apache2/sites-available/guardianbridge.conf
+sudo a2dissite 000-default.conf
+sudo a2ensite guardianbridge.conf
+sudo apache2ctl configtest
+sudo systemctl reload apache2
+```
+
+If an older kit lacks `system/apache-site.conf`, configure Apache for `/var/www` using [deployment step 4](Guide%20to%20Deploying%20GuardianBridge.md#4-deploy-the-web-files). An older kit may instead contain `system/apache-000-default.conf`; inspect it before use.
 
 Map tiles are not in the kit (they are large): re-download them with `map_tile_downloader.py`,
 or the map shows without background tiles.
@@ -105,6 +115,11 @@ sudo cp system/logrotate.guardianbridge /etc/logrotate.d/guardianbridge
 ```
 
 ## 7. Radio
+
+Reconnect the NOAA receiver's antenna and RTL-SDR dongle (tested with an RTL-SDR Blog V3), then
+confirm `guardianbridge-noaa` is listening to the intended station in MAP > Radio. The restored
+`.env` holds the station setting: Auto, or Manual on one of the NOAA channels from 162.400 to
+162.550 MHz.
 
 If the connected USB radio is a replacement, open MAP, Radio tab, and restore
 the settings from the backup straight away (this restores the channel keys, so the mesh can read

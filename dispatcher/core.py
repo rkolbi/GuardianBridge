@@ -64,6 +64,7 @@ CLEAR_COMMANDS = {"CLEAR", "CANCEL", "SAFE"}
 ACK_COMMANDS = {"ACK"}
 RESPONDING_COMMANDS = {"RESPONDING"}
 CHECKIN_RESPONSES = {"Y", "YES", "OK"}
+SAFETY_TIMER_COMMANDS = {"TIMER", "BACK"}   # a late BACK must never be delayed: it stops an SOS
 # An SOS code followed by a non-letter (space, punctuation, digit) or end of text:
 # matches "SOS", "sosm help", "SOS: fire", but not words like "Sosa".
 _SOS_PATTERN = re.compile(r"^\s*(SOSP|SOSF|SOSM|SOS)(?![A-Z])", re.IGNORECASE)
@@ -87,7 +88,8 @@ def is_urgent_command(text):
     if match_sos_command(text):
         return True
     word = first_command_word(text)
-    return word in CLEAR_COMMANDS or word in ACK_COMMANDS or word in RESPONDING_COMMANDS or word in CHECKIN_RESPONSES
+    return (word in CLEAR_COMMANDS or word in ACK_COMMANDS or word in RESPONDING_COMMANDS or word in CHECKIN_RESPONSES
+            or word in SAFETY_TIMER_COMMANDS)
 
 
 # --- GLOBAL VARIABLES & SETUP ---
@@ -116,6 +118,15 @@ broadcasted_alert_headlines = set()
 # When each alert headline last went out (new-alert send or reminder), epoch seconds.
 # Guarded by broadcasted_alert_lock; saved in dispatcher_state["alert_sent_at"].
 alert_sent_at = {}
+# Which source each sent headline came from (NWS, NOAA Weather Radio, FEMA): while one source
+# cannot be read only its headlines are kept. Guarded by broadcasted_alert_lock; saved in
+# dispatcher_state["alert_sent_source"] (older states have none: treated as NWS).
+alert_sent_source = {}
+# Reports recorded as sent only because they match an original broadcast from another source:
+# headline -> that original's headline. Guarded by broadcasted_alert_lock; saved in
+# dispatcher_state["alert_duplicate_of"]. A report is held back only against an original, never
+# against another duplicate (no chains: each duplicate is within the match window of a real send).
+alert_duplicate_of = {}
 # Members who sent SUPPRESS: no reminders of that alert for them. headline -> {"event": str,
 # "nodes": set of node ids}. Guarded by broadcasted_alert_lock; saved in
 # dispatcher_state["alert_suppressed"]. Dropped when the alert is no longer active.
@@ -222,15 +233,6 @@ latency_metrics = {
 def file_lock(lock_file_path):
     """Exclusive lock for a short critical section (gb_locks: released even if the process dies)."""
     return gb_locks.file_lock(lock_file_path)
-
-
-def save_json_locked(path, data):
-    if path == settings.SUBSCRIBERS_FILE:
-        gb_db.replace_subscribers(data)
-        return
-    lock_path = path + ".lock"
-    with file_lock(lock_path):
-        save_json(path, data)
 
 
 def update_subscriber(node_id, mutator):
@@ -1195,14 +1197,22 @@ def main():
         restore_journaled_messages,
         sender_thread_worker,
     )
-    from .health import announce_startup, run_health_monitor
+    from .health import announce_startup, record_system_stop, run_health_monitor
+    import signal as _signal
+
+    try:   # a normal stop (systemctl, reboot) is noted, so the next start can say so
+        _signal.signal(_signal.SIGTERM, record_system_stop)
+    except ValueError:
+        pass   # not the main thread (embedded use): keep the default
     from .welfare import run_welfare_tasks
     from .stock import run_stock_tasks
+    from .safety_timer import run_safety_timers
     from .radio import run_radio_tasks
     from .sos import handle_active_sos_tasks
     from .weather import (
         handle_custom_broadcasts,
         handle_new_alert_broadcast,
+        check_radio_alerts_file,
         handle_daily_forecasts,
         handle_nws_alert_broadcasts,
         handle_periodic_weather_broadcasts,
@@ -1280,6 +1290,14 @@ def main():
         alert_sent_at.clear()
         if isinstance(saved_times, dict):
             alert_sent_at.update({str(k): float(v) for k, v in saved_times.items() if isinstance(v, (int, float))})
+        saved_sources = dispatcher_state.get("alert_sent_source")
+        alert_sent_source.clear()
+        if isinstance(saved_sources, dict):
+            alert_sent_source.update({str(k): str(v) for k, v in saved_sources.items() if isinstance(v, str)})
+        saved_duplicates = dispatcher_state.get("alert_duplicate_of")
+        alert_duplicate_of.clear()
+        if isinstance(saved_duplicates, dict):
+            alert_duplicate_of.update({str(k): str(v) for k, v in saved_duplicates.items() if isinstance(v, str)})
         restore_alert_suppressed()
     logging.info(f"Restored {len(broadcasted_alert_headlines)} previously broadcast alert(s); sending any new ones...")
     handle_new_alert_broadcast()
@@ -1342,6 +1360,7 @@ def main():
         ),
         threading.Thread(target=run_periodic_task, args=(handle_active_sos_tasks, 60, "handle_active_sos_tasks"), daemon=True),
         threading.Thread(target=run_periodic_task, args=(handle_new_alert_broadcast, 60, "handle_new_alert_broadcast"), daemon=True),
+        threading.Thread(target=run_periodic_task, args=(check_radio_alerts_file, 5, "check_radio_alerts_file"), daemon=True),
         threading.Thread(target=run_periodic_task, args=(handle_nws_alert_broadcasts, 60, "handle_nws_alert_broadcasts"), daemon=True),
         threading.Thread(target=run_periodic_task, args=(handle_periodic_weather_broadcasts, 60, "handle_periodic_weather_broadcasts"), daemon=True),
         threading.Thread(target=run_periodic_task, args=(handle_daily_forecasts, 60, "handle_daily_forecasts"), daemon=True),
@@ -1350,6 +1369,7 @@ def main():
         threading.Thread(target=run_periodic_task, args=(run_health_monitor, 60, "run_health_monitor"), daemon=True),
         threading.Thread(target=run_periodic_task, args=(run_welfare_tasks, 60, "run_welfare_tasks"), daemon=True),
         threading.Thread(target=run_periodic_task, args=(run_stock_tasks, 60, "run_stock_tasks"), daemon=True),
+        threading.Thread(target=run_periodic_task, args=(run_safety_timers, 60, "run_safety_timers"), daemon=True),
         threading.Thread(target=run_periodic_task, args=(run_radio_tasks, 30, "run_radio_tasks"), daemon=True),
         threading.Thread(target=run_periodic_task, args=(export_radio_backups, 6 * 3600, "export_radio_config"), daemon=True),
     ]

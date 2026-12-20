@@ -178,6 +178,16 @@
             tbodyElement.innerHTML = rows.join('');
         }
 
+        function safetyTimerBadge(node) {
+            const t = node && node.safety_timer;
+            if (!t || !t.due_at) return '';
+            const at = new Date(Number(t.due_at) * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+            const title = `Safety timer: ${Number(t.minutes) || '?'} min` + (t.note ? ` - ${t.note}` : '') +
+                (t.overdue ? '. Ran out with no BACK: contact them.' : '. They send BACK when safe.');
+            const cls = t.overdue ? 'bg-red-600 text-white' : 'bg-yellow-500/30 text-yellow-100 border border-yellow-300/40';
+            return `<span class="inline-block rounded-full px-2 py-0.5 text-xs font-semibold ml-2 ${cls}" title="${escapeHTML(title)}">${escapeHTML(t.overdue ? `⏱ TIMER RAN OUT ${at}` : `⏱ back by ${at}`)}</span>`;
+        }
+
         function generateNodeRow(node, indentClass = '') {
             let rowClass = 'hover:bg-black/20';
             if (node.sos_role === 'SENDER') rowClass = 'bg-red-900/50 font-bold';
@@ -215,7 +225,7 @@
             const staleBadge = getStaleBadge(lastHeardTs);
             return `
                 <tr class="${rowClass}" data-last-heard="${escapeHTML(String(lastHeardTs))}">
-                    <td class="p-3 font-mono ${indentClass}">${standDownForm}${sosIndicator}<button type="button" class="text-blue-400 hover:text-blue-300 open-dm-chat" data-node-id="${escapeHTML(node.node_id)}" data-node-name="${escapeHTML(node.name || node.node_id)}">${escapeHTML(node.node_id)}</button>${node.name ? `<span class="text-slate-400 font-sans ml-2">(${escapeHTML(node.name)})</span>` : ''}${sosRoleBadge}</td>
+                    <td class="p-3 font-mono ${indentClass}">${standDownForm}${sosIndicator}<button type="button" class="text-blue-400 hover:text-blue-300 open-dm-chat" data-node-id="${escapeHTML(node.node_id)}" data-node-name="${escapeHTML(node.name || node.node_id)}">${escapeHTML(node.node_id)}</button>${node.name ? `<span class="text-slate-400 font-sans ml-2">(${escapeHTML(node.name)})</span>` : ''}${sosRoleBadge}${safetyTimerBadge(node)}</td>
                     <td class="p-3 font-mono text-sm"><span class="last-heard" data-ts="${escapeHTML(String(lastHeardTs))}">${formatTimestamp(lastHeardTs)}</span><span class="last-heard-age ml-2 text-xs text-slate-400">${escapeHTML(lastHeardAge)}</span>${staleBadge}</td>
                     <td class="p-3">${escapeHTML(String(node.snr ?? ''))}</td>
                     <td class="p-3">${escapeHTML(String(node.hopsAway ?? ''))}</td>

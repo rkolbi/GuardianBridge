@@ -7,6 +7,7 @@ require_once __DIR__ . '/../gb_session.php';
 require_once __DIR__ . '/gateway_maintenance.php';
 require_once __DIR__ . '/health_leds.php';
 require_once __DIR__ . '/weather_alerts.php';
+require_once __DIR__ . '/sun_moon.php';
 gb_session_start();
 $gb_perf_start = microtime(true);
 register_shutdown_function(function () use ($gb_perf_start) {
@@ -314,6 +315,8 @@ $weather_age_label = format_age_string($weather_age_seconds);
 $weather_station_id = $weather_current['station_id'] ?? null;
 $weather_forecast_period = gb_pick_forecast_period($weather_forecast);
 $weather_forecast_summary = gb_format_forecast_summary($weather_forecast_period);
+$weather_sun_moon = strtolower((string)get_env_value($env_file, 'SUN_MOON_TIMES', 'True')) !== 'false'
+    ? gb_sun_moon_items($data_dir) : [];
 $weather_forecast_period_name = trim((string)($weather_forecast_period['name'] ?? ''));
 $sos_log = gb_load_recent_sos_logs(10);
 $active_sos_entries = gb_load_active_sos_logs();
@@ -426,6 +429,7 @@ $response = [
         'active_alerts' => array_column($gb_wx['alerts'], 'headline'),
         'forecast_summary' => $weather_forecast_summary,
         'forecast_period' => $weather_forecast_period_name,
+        'sun_moon' => $weather_sun_moon,
         'last_update' => $weather_age_label,
         'stale' => $weather_is_stale,
         'station_id' => $weather_station_id

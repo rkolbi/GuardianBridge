@@ -161,6 +161,16 @@
                 </div>
             <?php endforeach; ?>
             </div>
+            <?php if ($gb_group === 'Weather broadcasts'): ?>
+            <div class="mt-5">
+                <label class="flex items-center gap-3 text-sm font-semibold text-slate-200 cursor-pointer">
+                    <input type="checkbox" id="setting_SUN_MOON_TIMES" name="settings[SUN_MOON_TIMES]" value="True" <?= (strtolower($all_settings['SUN_MOON_TIMES'] ?? 'True') !== 'false') ? 'checked' : '' ?>>
+                    Sunrise, sunset, moonrise and moonset in the forecasts
+                    <span class="text-xs text-slate-500 font-mono">SUN_MOON_TIMES</span>
+                </label>
+                <p class="text-slate-400 text-xs mt-1 pl-7"><?= htmlspecialchars($setting_descriptions['SUN_MOON_TIMES'] ?? '') ?></p>
+            </div>
+            <?php endif; ?>
         </section>
         <?php endforeach; ?>
     </div>

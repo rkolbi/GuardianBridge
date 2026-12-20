@@ -44,6 +44,7 @@ class AlertParityTests(tr.DispatcherReviewTests):
         settings = self.dispatcher.settings
         self._patch(settings, "WEATHER_ALERTS_FILE", str(self.dir / "nws_alerts.json"))
         self._patch(settings, "SAME_ALERTS_FILE", str(self.dir / "same_alerts.json"))
+        self._patch(settings, "FEMA_ALERTS_FILE", str(self.dir / "fema_alerts.json"))
         zone = self._php("echo gb_wx_local_tz()->getName();")
         self.zone = ZoneInfo(zone)
         self._patch(self.core, "local_tz", LocalZone(zone))
@@ -62,14 +63,18 @@ class AlertParityTests(tr.DispatcherReviewTests):
         """Headlines each side considers active, for every scenario."""
         php_side, py_side = [], []
         batch = []
-        for nws, radio in scenarios:
+        for scenario in scenarios:
+            nws, radio = scenario[0], scenario[1]
             sub = self.dir / f"s{len(batch)}"
             sub.mkdir()
             (sub / "nws_alerts.json").write_text(json.dumps(nws))
             (sub / "same_alerts.json").write_text(json.dumps(radio))
+            if len(scenario) > 2:
+                (sub / "fema_alerts.json").write_text(json.dumps(scenario[2]))
             batch.append(str(sub))
             self._patch(self.dispatcher.settings, "WEATHER_ALERTS_FILE", str(sub / "nws_alerts.json"))
             self._patch(self.dispatcher.settings, "SAME_ALERTS_FILE", str(sub / "same_alerts.json"))
+            self._patch(self.dispatcher.settings, "FEMA_ALERTS_FILE", str(sub / "fema_alerts.json"))
             py_side.append(sorted(self.weather.load_active_alert_headlines(now) or []))
         out = self._php(
             f"$now = {int(now.timestamp())};\n"
@@ -111,9 +116,17 @@ class AlertParityTests(tr.DispatcherReviewTests):
             ([nws("N"), {"headline": ""}, "junk", nws("N")], []),                           # junk and repeats
             ([nws("N", issued="2026-12-17T17:30:00-06:00")], [radio("R", issued="2026-12-17T23:30:30Z")]),
         ]
+        fema = lambda h, **kw: dict(nws(h), source="FEMA", event="Civil Emergency Message", **kw)  # noqa: E731
+        cases += [
+            ([], [], [fema("F")]),                                                        # FEMA alone
+            ([nws("N")], [radio("R")], [fema("F"), fema("G", expires=past), "junk"]),      # with the others; expired gone
+            ([], [], "not a list"),                                                         # unreadable FEMA file
+        ]
         php_side, py_side = self._both(cases, now)
         for i, (p, y) in enumerate(zip(php_side, py_side)):
             self.assertEqual(p, y, f"case {i}: MAP shows {p}, the mesh is sent {y}")
+        self.assertEqual(py_side[-3], ["F"])
+        self.assertEqual(py_side[-2], ["F", "N"])
         self.assertEqual(py_side[0], ["N"])
         self.assertEqual(py_side[1], ["N"])
         self.assertEqual(py_side[3], ["N"])

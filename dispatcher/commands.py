@@ -1,5 +1,6 @@
 import logging
 from queue import Empty
+import json
 import os
 import re
 import random
@@ -8,13 +9,13 @@ import sys
 import threading
 import time
 from datetime import datetime
-from typing import Any, Callable, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 
 import gb_db
 import settings
 from . import core
 from .email_queue import queue_email_task
-from .messaging import send_meshtastic_message
+from .messaging import command_progress, send_meshtastic_message
 from .sos import (
     handle_sos_action_initial,
     handle_sos_alert,
@@ -30,6 +31,7 @@ from .weather import (
 )
 from .welfare import cmd_welfare, intercept_help as welfare_intercept_help, start_welfare_check, end_welfare_check
 from .stock import cmd_stock, admin_action as stock_admin_action, enabled as stock_enabled
+from .safety_timer import cmd_timer, cmd_back
 
 # "stock offer/water/share" must reach the stock handler whole (the generic parser would
 # split at the first "/" and read "stock offer" as the command word).
@@ -185,7 +187,7 @@ def handle_temp_group_expiry(now: Optional[datetime] = None) -> None:
 
 
 def _cmd_get_forecast(sender: str, args: str) -> dict[str, Any]:
-    return {"response": get_current_forecast_message(), "no_prefix": True}
+    return {"response": get_current_forecast_message(with_sun_moon=True), "no_prefix": True}
 
 
 def _cmd_hello(sender: str, args: str) -> dict[str, Any]:
@@ -424,7 +426,7 @@ def _cmd_send_email(sender: str, args: str):
     else:
         parts = [p.strip() for p in args.split(",", 2)] if "," in args else []
     if len(parts) != 3:
-        return "Invalid email format. Use: email/to@addr.com/subject/body or email,to@addr.com,subject,body"
+        return "Invalid email format. Use: email/to@example.com/subject/body or email,to@example.com,subject,body"
     recipient, subject, body = [p.strip() for p in parts]
     if not (recipient and subject and body):
         return "Invalid email format. All parts are required."
@@ -607,6 +609,7 @@ def _cmd_help(sender: str, args: str) -> dict[str, Any]:
         "SOS TEST (test your link)",
         "welfare start|status|end (admin)",
         "stock (community supplies: offer, need, reserve)",
+        "timer <min> [note] (check on me) | back",
     ]
     help_lines = [line for line in help_lines if line.split()[0] not in hidden]
     prefix_bytes = _utf8_len(f"{core.PREFIX_BOT_RESPONSE} ")
@@ -684,7 +687,7 @@ def _cmd_unblock_email(sender: str, args: str):
         return "Access Denied."
 
     if not args:
-        return "Usage: unblock/email@address.com"
+        return "Usage: unblock/email@example.com"
 
     blocklist_path = settings.EMAIL_BLOCKLIST_FILE
     email_to_unblock = args.strip().lower()
@@ -840,6 +843,8 @@ COMMAND_HANDLERS: dict[str, Callable[[str, str], Any]] = {
     "gw": _cmd_gateway_status,
     "welfare": cmd_welfare,
     "stock": cmd_stock,
+    "timer": cmd_timer,
+    "back": cmd_back,
 }
 
 
@@ -862,6 +867,46 @@ def _hint_sos_menu_number(sender: str, command_word: str) -> bool:
     return True
 
 
+# A DM to the gateway that is not SOS but sounds like an emergency ("911 house on fire"): the
+# admins are told (no reply to the sender: GB never answers words that are not commands).
+EMERGENCY_WORDS = re.compile(
+    r"\b(911|emergency|mayday|fire|police|ambulance|rescue|injured|hurt|bleeding|trapped|unconscious"
+    r"|not breathing|can'?t breathe|heart attack|stroke|overdose|shooting|shot|help me|need help|send help)\b",
+    re.IGNORECASE,
+)
+EMERGENCY_NOTICE_COOLDOWN_MINS = 10   # per sender: a burst of messages is one notice
+GREETING_COMMANDS = {"help", "?", "hello", "hi"}   # "help my husband fell": the help reply, and a notice
+
+
+def _report_possible_emergency(sender: str, text: str) -> bool:
+    """Tell the admins about an emergency-sounding message that is not an SOS. Returns True if
+    the message matched (the notice itself may be held back by its cooldown)."""
+    match = EMERGENCY_WORDS.search(text or "")
+    if not match:
+        return False
+    with core.active_sos_nodes_lock:
+        if sender in core.active_sos_nodes:
+            return False   # already in an SOS: the responders have it
+    try:
+        from .health import notify_admins
+        from .sos import _best_known_position, _location_text, _name_of
+
+        name = _name_of(sender)
+        where = _location_text(*_best_known_position(sender))
+        quoted = " ".join(str(text).split())[:160]
+        notify_admins(
+            f"possible_emergency:{sender}",
+            f"Possible emergency: {name}{'' if name == sender else f' ({sender})'} sent \"{quoted}\" to the gateway, "
+            f"not an SOS. {'Last known position: ' + where + '.' if where else 'No known position.'} "
+            "Contact them; they can send SOS (SOSF fire, SOSM medical, SOSP police).",
+            cooldown_mins=EMERGENCY_NOTICE_COOLDOWN_MINS,
+        )
+        logging.warning(f"Possible emergency words ('{match.group(0)}') from {sender} in a non-SOS message.")
+    except Exception as e:
+        logging.error(f"Could not report a possible emergency from {sender}: {e}", exc_info=True)
+    return True
+
+
 def handle_meshtastic_command(sender: str, command_text: str) -> None:
     command_word, args = parse_command_text(command_text)
     stock_match = STOCK_COMMAND_PATTERN.match(command_text)
@@ -872,6 +917,8 @@ def handle_meshtastic_command(sender: str, command_text: str) -> None:
     if command_word in ["alerts", "weather", "forecasts"]:
         args = f"{command_word} {args}".strip()
     handler = COMMAND_HANDLERS.get(command_word)
+    if not handler or (command_word in GREETING_COMMANDS and args):
+        _report_possible_emergency(sender, command_text)
     if not handler:
         _hint_sos_menu_number(sender, command_word)  # every other unknown word: no reply
         return
@@ -1369,6 +1416,87 @@ def _compute_command_retry_delay(attempt_count: int) -> int:
     return min(max_seconds, delay + jitter)
 
 
+# Jobs that ran but whose result could not be recorded yet (database trouble): when the lease
+# runs out and the job is claimed again, only the record is retried; the command never runs twice.
+# Also kept in a small file (written before the record is tried), so a restart does not forget it.
+_executed_unrecorded: Dict[int, tuple] = {}
+_executed_loaded = False
+EXECUTED_UNRECORDED_FILE = "command_jobs_ran.json"   # in DATA_DIR
+STARTED = "started"   # noted before a job runs; still there after a restart = interrupted
+PARTIAL = "partial"   # failed partway: {"sent": [[destination, text], ...]}; the retry sends the rest
+
+
+def _executed_path():
+    return os.path.join(settings.DATA_DIR, EXECUTED_UNRECORDED_FILE)
+
+
+def _load_executed():
+    global _executed_loaded
+    if _executed_loaded:
+        return
+    _executed_loaded = True
+    try:
+        with open(_executed_path()) as f:
+            data = json.load(f)
+        for job_id, entry in (data or {}).items():
+            _executed_unrecorded.setdefault(int(job_id), (entry[0], entry[1]))
+        if _executed_unrecorded:
+            logging.warning(f"{len(_executed_unrecorded)} command job(s) started or ran before the restart but were not recorded; "
+                            "they are recorded (interrupted ones as interrupted), not run again.")
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        logging.error(f"Could not read {_executed_path()}: {e}")
+
+
+def _save_executed():
+    """Write the list to disk (fsync'd). Raises on failure: the caller decides."""
+    path = _executed_path()
+    if not _executed_unrecorded:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        return
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump({str(k): list(v) for k, v in _executed_unrecorded.items()}, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def _partial_sent(job_id):
+    """Messages a job that failed partway already saved for delivery: [[destination, text], ...]."""
+    entry = _executed_unrecorded.get(job_id)
+    if entry and entry[0] in (PARTIAL, STARTED):
+        return [list(k) for k in entry[1].get("sent") or []]
+    return []
+
+
+def _requeued_progress(payload):
+    """A dead letter requeued from MAP/MOP carries what it had sent (payload "_already_sent")."""
+    sent = payload.get("_already_sent") if isinstance(payload, dict) else None
+    if not isinstance(sent, list):
+        return []
+    return [[str(k[0]), str(k[1])] for k in sent if isinstance(k, (list, tuple)) and len(k) == 2]
+
+
+def _forget_executed(job_id):
+    """The job is finished as failed (dead letter): nothing more to remember for it."""
+    if _executed_unrecorded.pop(job_id, None) is not None:
+        try:
+            _save_executed()
+        except Exception as file_error:
+            logging.error(f"Could not update {EXECUTED_UNRECORDED_FILE}: {file_error}")
+
+
+def _record_command_success(job_id, command_id, source_file, status, details):
+    with gb_db.write_transaction():
+        gb_db.mark_command_job_succeeded(job_id, details=details)
+        gb_db.upsert_command_receipt(command_id, source_file=source_file, status=status, details=details)
+
+
 def process_command_jobs(max_jobs: Optional[int] = None) -> int:
     lease_seconds = max(5, int(getattr(settings, "COMMAND_JOB_LEASE_SECONDS", 30)))
     default_batch = max(1, int(getattr(settings, "COMMAND_JOB_BATCH_SIZE", 20)))
@@ -1376,6 +1504,7 @@ def process_command_jobs(max_jobs: Optional[int] = None) -> int:
     processed_count = 0
     had_error = False
 
+    _load_executed()
     for _ in range(max_to_process):
         job = gb_db.claim_next_command_job(lease_seconds=lease_seconds)
         if not job:
@@ -1390,19 +1519,80 @@ def process_command_jobs(max_jobs: Optional[int] = None) -> int:
         processed_count += 1
 
         try:
-            status, details = _execute_command_payload(payload, source_file)
-            details["job_id"] = job_id
-            details["attempt_count"] = attempt_count
-            gb_db.mark_command_job_succeeded(job_id, details=details)
-            gb_db.upsert_command_receipt(
-                command_id,
-                source_file=source_file,
-                status=status,
-                details=details,
-            )
+            done = _executed_unrecorded.get(job_id)
+            if done is None or done[0] == PARTIAL:
+                already_sent = list((done or (None, {}))[1].get("sent") or []) or _requeued_progress(payload)
+                # Noted on disk before it runs: if the dispatcher stops before the result is
+                # recorded, the job is reported as interrupted afterwards, never run twice.
+                _executed_unrecorded[job_id] = (STARTED, {"job_id": job_id, "sent": already_sent})
+                try:
+                    _save_executed()
+                except Exception as file_error:
+                    # Without the note a crash could run it twice: not run now; the normal retry
+                    # rules apply (dead letter after max attempts, visible in MAP). These are panel
+                    # and email jobs; mesh commands (SOS, CLEAR, ...) never go through this queue.
+                    if done is None:
+                        _executed_unrecorded.pop(job_id, None)
+                    else:
+                        _executed_unrecorded[job_id] = done   # keep what earlier attempts sent
+                    raise RuntimeError(f"could not note the job as started ({file_error}); not run, tried again later")
+                try:
+                    with command_progress(already_sent) as progress:
+                        status, details = _execute_command_payload(payload, source_file)
+                except BaseException:
+                    # Did not complete. Messages it queued are remembered, so a retry sends only
+                    # the rest (a relay that reached 3 of 5 members does not repeat those 3).
+                    if progress["sent"]:
+                        _executed_unrecorded[job_id] = (PARTIAL, {"job_id": job_id, "sent": progress["sent"]})
+                    else:
+                        _executed_unrecorded.pop(job_id, None)
+                    try:
+                        _save_executed()
+                    except Exception as file_error:
+                        if progress["sent"]:
+                            # A retry could not tell what went out: it would repeat messages.
+                            raise CommandPayloadError(
+                                f"failed after sending {len(progress['sent'])} message(s), and the progress "
+                                f"could not be saved ({file_error}); not retried, to avoid repeats. "
+                                "Requeue sends only the rest.", details={"already_sent": progress["sent"]})
+                        logging.error(f"Could not update {EXECUTED_UNRECORDED_FILE}: {file_error}")
+                    raise
+                details["job_id"] = job_id
+                details["attempt_count"] = attempt_count
+                _executed_unrecorded[job_id] = (status, details)
+            elif done[0] == STARTED:
+                # Execution may have stopped before the handler. Preserve it for operator
+                # review instead of recording an unexecuted job as successful.
+                raise CommandPayloadError(
+                    "interrupted by a dispatcher restart; check and requeue if needed",
+                    details={"already_sent": _partial_sent(job_id)},
+                )
+            else:
+                status, details = done
+                logging.info(f"Command job {command_id} already ran; recording its result only.")
+            try:
+                _record_command_success(job_id, command_id, source_file, status, details)
+                _executed_unrecorded.pop(job_id, None)
+                try:
+                    _save_executed()
+                except Exception as file_error:
+                    logging.error(f"Could not update {EXECUTED_UNRECORDED_FILE}: {file_error}")
+            except Exception as record_error:
+                try:
+                    _save_executed()   # survives a restart before the record works
+                except Exception as file_error:
+                    logging.error(f"Could not save the list of unrecorded command jobs: {file_error}")
+                # It ran: never treat this as a failed command (a retry would run it twice).
+                had_error = True
+                logging.error(f"Command job {command_id} ran but its result could not be recorded yet "
+                              f"({record_error}); it is recorded, not run again, when next claimed.")
+                core.record_runtime_error("process_command_jobs", str(record_error))
         except CommandPayloadError as payload_error:
             had_error = True
             dead_details = dict(payload_error.details or {})
+            dead_details.setdefault("already_sent", _partial_sent(job_id))
+            if not dead_details["already_sent"]:
+                del dead_details["already_sent"]
             dead_details.setdefault("command", payload.get("command"))
             dead_details["job_id"] = job_id
             dead_details["attempt_count"] = attempt_count
@@ -1416,6 +1606,7 @@ def process_command_jobs(max_jobs: Optional[int] = None) -> int:
                 status="dead-letter",
                 details=dead_details,
             )
+            _forget_executed(job_id)
         except Exception as e:
             had_error = True
             retry_details = {
@@ -1428,6 +1619,12 @@ def process_command_jobs(max_jobs: Optional[int] = None) -> int:
             if attempt_count >= max_attempts:
                 reason = "Unhandled exception during processing."
                 retry_details["exception"] = str(e)
+                already = _partial_sent(job_id)
+                if already:
+                    # Kept with the dead letter: a requeue from MAP/MOP sends only the rest.
+                    retry_details["already_sent"] = already
+                    reason += f" {len(already)} message(s) already sent; a requeue sends only the rest."
+                _forget_executed(job_id)
                 gb_db.mark_command_job_failed(job_id, error_message=str(e), details=retry_details)
                 gb_db.add_command_dead_letter(command_id, source_file, reason, retry_details)
                 gb_db.upsert_command_receipt(

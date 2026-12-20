@@ -238,9 +238,33 @@ def _wide_alert(entry) -> None:
     _broadcast_for(entry, f"[WIDE ALERT] {msg_2}")
 
 
+def _commit_wide_alert(entry) -> None:
+    """Save the alert with its mark, and still alert from memory if storage fails."""
+    from .messaging import NoticeRetries, send_once
+    if not hasattr(_commit_wide_alert, "retries"):
+        _commit_wide_alert.retries = NoticeRetries()
+    with core.sos_log_lock:
+        current = next((row for row in gb_db.load_active_sos_logs() if row["id"] == entry["id"]), None)
+        if not current or current.get("escalated_no_ack") or current.get("acknowledged_by") or current.get("responding_list"):
+            return False
+        def record():
+            current["escalated_no_ack"] = True
+            gb_db.update_sos_log(current["id"], current)
+        # Row IDs can be reused after a database reset; retry delays belong to an
+        # incident, not to every future incident assigned the same row ID.
+        retry_key = ("sos_wide", current["id"], current.get("node_id"), current.get("timestamp"))
+        return send_once(retry_key, _commit_wide_alert.retries,
+                         lambda: _wide_alert(current), record)
+
+
 # --- SOS lifecycle -------------------------------------------------------------
 
-def handle_sos_alert(sender_id: str, sos_code: str, message_payload: str) -> None:
+def handle_sos_alert(sender_id: str, sos_code: str, message_payload: str, from_safety_timer: bool = False,
+                     timer_started=None) -> None:
+    """from_safety_timer: raised by the member's safety timer, which ends the timer itself once
+    the SOS is open (ending it here first lost the retry when saving the SOS failed).
+    timer_started: that timer run's start; the SOS is saved only if the run still exists at
+    that moment (in the same transaction), so a BACK sent meanwhile always wins."""
     logging.info(f"SOS '{sos_code}' from {sender_id} with payload: '{message_payload}'. Initiating alert protocol.")
 
     if _handle_repeat_sos(sender_id, sos_code, message_payload):
@@ -259,6 +283,10 @@ def handle_sos_alert(sender_id: str, sos_code: str, message_payload: str) -> Non
             note_sos_from(sender_id)
         except Exception as e:
             logging.error(f"Could not update welfare check for SOS from {sender_id}: {e}")
+        if not from_safety_timer:
+            from .safety_timer import end_for_sos
+
+            end_for_sos(sender_id)   # the SOS takes over from their safety timer
 
     request_fresh_position(sender_id)
 
@@ -314,20 +342,22 @@ def handle_sos_alert(sender_id: str, sos_code: str, message_payload: str) -> Non
     entry["unreachable"] = sorted(mesh_recipients - reachable)
     nobody_reachable = bool(mesh_recipients) and not reachable
 
-    if not mesh_recipients or nobody_reachable:
-        # Nobody to alert, or none of them heard recently: escalate network-wide now
-        # instead of waiting for an ACK that cannot come.
-        entry["escalated_no_ack"] = True
-
     with core.sos_log_lock, core.mesh_scope_lock:
         with gb_db.write_transaction():
-            if not drill:
-                for previous in _active_sos_entries_for(sender_id):
-                    if is_drill(previous):
-                        previous.update(active=False, cleared_at=now_iso, cleared_by=sender_id,
-                                        cleared_reason="Superseded by real SOS")
-                        gb_db.update_sos_log(previous["id"], previous)
-            entry["id"] = gb_db.insert_sos_log(entry)
+            # BACK deletes the timer in its own write; writes take turns, so it is either
+            # done (no SOS) or comes after the SOS (BACK then points to CLEAR).
+            stood_down = timer_started is not None and not gb_db.safety_timer_run_exists(sender_id, timer_started)
+            if not stood_down:
+                if not drill:
+                    for previous in _active_sos_entries_for(sender_id):
+                        if is_drill(previous):
+                            previous.update(active=False, cleared_at=now_iso, cleared_by=sender_id,
+                                            cleared_reason="Superseded by real SOS")
+                            gb_db.update_sos_log(previous["id"], previous)
+                entry["id"] = gb_db.insert_sos_log(entry)
+    if stood_down:
+        logging.info(f"Safety timer SOS for {sender_id} not raised: they sent BACK meanwhile.")
+        return
     with core.active_sos_nodes_lock:
         core.active_sos_nodes.add(sender_id)
     if not drill:
@@ -375,11 +405,11 @@ def handle_sos_alert(sender_id: str, sos_code: str, message_payload: str) -> Non
             logging.warning(
                 f"None of the {len(mesh_recipients)} responder(s) for {sos_code} from {sender_id} heard recently. Escalating network-wide now."
             )
-            _wide_alert(entry)
-            sender_reply += " None heard recently, so the alert was also sent network-wide."
+            if _commit_wide_alert(entry):
+                sender_reply += " None heard recently, so the alert was also sent network-wide."
     else:
         logging.warning(f"No mesh responders available for {sos_code} from {sender_id}. Sending network-wide alert now.")
-        _wide_alert(entry)
+        _commit_wide_alert(entry)
         sender_reply = f"{core.PREFIX_BOT_RESPONSE} Your {sos_code} has been received. No assigned responders; alert sent network-wide."
     if drill:
         sender_reply += f" Drill ends when you send CLEAR, or after {settings.SOS_DRILL_MAX_MINS} min."
@@ -806,12 +836,14 @@ def handle_active_sos_tasks(now: datetime) -> None:
             and not active_sos.get("escalated_no_ack", False)
         ):
             sos_start_time = datetime.fromisoformat(active_sos["timestamp"])
-            if (now - sos_start_time).total_seconds() > settings.SOS_ACK_TIMEOUT_MINS * 60:
+            unreachable = set(active_sos.get("unreachable") or ())
+            alerted = set(active_sos.get("alerted") or ())
+            if (not alerted or alerted <= unreachable or
+                    (now - sos_start_time).total_seconds() > settings.SOS_ACK_TIMEOUT_MINS * 60):
                 logging.warning(
                     f"SOS from {active_sos['node_id']} has not been acknowledged after {settings.SOS_ACK_TIMEOUT_MINS} mins. Escalating network-wide."
                 )
-                _wide_alert(active_sos)
-                changes["escalated_no_ack"] = True
+                _commit_wide_alert(active_sos)
 
         if read_checkin_time:
             last_checkin_time = datetime.fromisoformat(read_checkin_time)

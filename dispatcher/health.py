@@ -7,7 +7,9 @@ down are delivered once it returns.
 import json
 import logging
 import os
+import re
 import shutil
+import signal
 import socket
 import time
 from datetime import datetime
@@ -16,7 +18,7 @@ import gb_db
 import settings
 from . import core
 from .email_queue import queue_email_task
-from .messaging import FAILED_DM_MAX_ATTEMPTS, _message_age_seconds, broadcast_to_subscribers, send_meshtastic_message, send_probe
+from .messaging import FAILED_DM_MAX_ATTEMPTS, _message_age_seconds, broadcast_to_subscribers, note_unsaved, send_meshtastic_message, send_probe
 
 ADMIN_PREFIX = "\U0001F6E0️ GB"
 INTERNET_CHECK_TARGETS = (("api.weather.gov", 443), ("1.1.1.1", 53), ("8.8.8.8", 53))
@@ -31,7 +33,7 @@ def _notice_log_level(code):
     code = str(code)
     return logging.INFO if code in ROUTINE_NOTICES or code.endswith("_ok") else logging.WARNING
 _internet = {"first_fail": None, "first_ok": None}
-_monitor_state = {"receiver_state": None, "receiver_no_signal": False, "gave_up_baseline": None, "gave_up_window_start": 0.0, "dead_letters": None, "last_error_stamp": None}
+_monitor_state = {"receiver_state": None, "receiver_reported": None, "receiver_no_signal": False, "damaged_header_seen": None, "gave_up_baseline": None, "gave_up_window_start": 0.0, "dead_letters": None, "last_error_stamp": None}
 
 
 # --- admin notifications ------------------------------------------------------------
@@ -80,6 +82,7 @@ def notify_admins(
                 }
             )
         except Exception as e:
+            note_unsaved()   # a once-only notice (safety timer) is then sent again until saved
             logging.error(f"Could not queue admin email to {recipient}: {e}")
     if not admins and not admin_email_recipients():
         logging.warning("No admins (ADMIN tag) or ADMIN_ALERT_EMAILS configured to receive notices.")
@@ -87,6 +90,24 @@ def notify_admins(
 
 
 # --- startup / shutdown -------------------------------------------------------------
+
+SYSTEM_STOP_REASON = "Stopped by the system (service restart, update or shutdown)"
+
+
+def record_system_stop(signum, frame):
+    """SIGTERM handler (systemctl stop/restart, reboot): note the normal stop, then end exactly as
+    before, by the default action, so shutdown itself does not change."""
+    record_exit_reason(SYSTEM_STOP_REASON)
+    signal.signal(signum, signal.SIG_DFL)
+    os.kill(os.getpid(), signum)
+
+
+def _stop_label(reason):
+    """How an earlier stop is listed in the startup notice."""
+    if reason == SYSTEM_STOP_REASON:
+        return "normal stop"
+    return reason or "no recorded stop: power loss or crash"
+
 
 def record_exit_reason(reason):
     """Called before an intentional exit so the next start can report why."""
@@ -115,7 +136,7 @@ def announce_startup():
                 recent = False
         if recent:
             core.dispatcher_state["startups_since_notice"] = suppressed + 1
-            core.dispatcher_state.setdefault("startup_reasons", []).append(reason or "unknown")
+            core.dispatcher_state.setdefault("startup_reasons", []).append(_stop_label(reason))
             core.save_json(settings.DISPATCHER_STATE_FILE, core.dispatcher_state)
             return False
         earlier = core.dispatcher_state.pop("startup_reasons", [])
@@ -123,12 +144,22 @@ def announce_startup():
         core.dispatcher_state["startups_since_notice"] = 0
         core.save_json(settings.DISPATCHER_STATE_FILE, core.dispatcher_state)
 
-    if reason:
+    if reason == SYSTEM_STOP_REASON:
+        text = "Gateway started again after a normal stop (service restart, update or reboot)."
+    elif reason:
         text = f"Gateway restarted automatically after: {reason}"
     else:
-        text = "Gateway started (normal start, reboot or power restored)."
+        # Every normal stop is recorded (record_system_stop), so none means it ended abruptly.
+        text = "Gateway started with no recorded stop (power loss, crash, or first start)."
     if suppressed:
-        text += f" Also restarted {suppressed} more time(s) in the last 30 min ({'; '.join(earlier[-3:])})."
+        # Starts within 30 min of a notice are not announced; they are counted until the next one.
+        since = ""
+        try:
+            last = datetime.fromisoformat(last_notice_iso).astimezone(core.local_tz)
+            since = f" since the last notice at {last.strftime('%-I:%M %p')}" + ("" if last.date() == now.date() else f" {last.strftime('%b %-d')}")
+        except (TypeError, ValueError):
+            pass
+        text += f" Also restarted {suppressed} more time(s){since} ({'; '.join(earlier[-3:])})."
     notify_admins("startup", text, force=True)
     return True
 
@@ -213,26 +244,82 @@ def internet_state():
 
 # --- periodic checks -----------------------------------------------------------------
 
+def _check_damaged_header(status):
+    """Tell the admins when the receiver heard an alert header it could not read (static on all
+    copies). Weekly and monthly tests are only logged; read (recovered) headers go out as alerts."""
+    damaged = status.get("damaged_header") if isinstance(status.get("damaged_header"), dict) else {}
+    at = str(damaged.get("at") or "")
+    previous = _monitor_state.get("damaged_header_seen")   # None: first look since start
+    _monitor_state["damaged_header_seen"] = at
+    if previous is None or not at or at == previous or damaged.get("recovered"):
+        return
+    copies = [str(c) for c in damaged.get("copies") or []]
+    if copies and all(re.search(r"-(RWT|RMT)-", c) for c in copies):
+        return
+    notify_admins(
+        "noaa_damaged_header",
+        "NOAA radio heard an alert it could not read (static). Check weather.gov or another weather radio.",
+        force=True,
+    )
+
+
+NOAA_STALLS_WARN = 3   # audio stalls (receiver restarted) within an hour before admins are told
+
+
+def _check_audio_stalls(status, now=None):
+    """The receiver restarts itself when no audio reaches the decoder for 30 s. Once is a hiccup;
+    again and again means a failing dongle, cable or USB port: tell the admins."""
+    now = now or datetime.now(core.local_tz)
+    recent = 0
+    for stamp in status.get("audio_stalls") or []:
+        try:
+            if (now - datetime.fromisoformat(str(stamp))).total_seconds() <= 3600:
+                recent += 1
+        except (TypeError, ValueError):
+            continue
+    if recent >= NOAA_STALLS_WARN:
+        notify_admins(
+            "noaa_audio_stalls",
+            f"NOAA receiver audio stopped {recent} times in the last hour and was restarted each time. "
+            "Radio alerts may be missed: check the dongle, its USB cable and port.",
+            cooldown_mins=6 * 60,
+        )
+
+
 def _check_receiver():
     if not getattr(settings, "NOAA_SDR_ENABLED", True):
         return
     status = _receiver_status()
+    _check_damaged_header(status)
+    _check_audio_stalls(status)
     state = status.get("state") or "not running"
     previous = _monitor_state["receiver_state"]
     _monitor_state["receiver_state"] = state
     if previous is None:
-        return  # first observation after startup: just record it
-    if state == "listening" and previous != "listening":
-        freq = status.get("frequency_mhz")
-        notify_admins("noaa_online", f"NOAA radio receiver online ({freq:.3f} MHz)." if freq else "NOAA radio receiver online.")
-    elif previous == "listening" and state != "listening":
-        notify_admins("noaa_offline", f"NOAA radio receiver offline ({state}). Offline weather alerts unavailable.")
+        # First observation after startup: just record it.
+        _monitor_state["receiver_reported"] = "up" if state == "listening" else "down"
+        return
+    # "Offline" only when it is still not listening at the next check (about a minute): the receiver
+    # restarts itself in seconds (stuck audio, a pipeline hiccup, the 6-hourly rescan), and that
+    # used to send an offline and an online notice whenever a check fell in those seconds.
+    reported = _monitor_state["receiver_reported"]
+    if state == "listening":
+        if reported != "up":
+            freq = status.get("frequency_mhz")
+            # After an "offline" the admins were sent, "online" always follows (not held back by
+            # the cooldown of an earlier "online"), or they would think it is still down.
+            notify_admins("noaa_online", f"NOAA radio receiver online ({freq:.3f} MHz)." if freq else "NOAA radio receiver online.",
+                          force=reported == "down_told")
+        _monitor_state["receiver_reported"] = "up"
+    elif previous != "listening" and reported == "up":
+        told = notify_admins("noaa_offline", f"NOAA radio receiver offline ({state}). Offline weather alerts unavailable.")
+        _monitor_state["receiver_reported"] = "down_told" if told else "down"
     no_signal = receiver_hears_nothing(status)
     if no_signal and not _monitor_state["receiver_no_signal"]:
         freq = status.get("frequency_mhz")
         told = notify_admins(
             "noaa_no_signal",
-            f"NOAA receiver hears only static{f' on {freq:.3f} MHz' if freq else ''}: no station for 15+ min. "
+            f"NOAA receiver hears only static{f' on {freq:.3f} MHz' if freq else ''}: no station for 5+ min. "
             "Radio alerts will not arrive. Check the antenna and cable.",
             cooldown_mins=12 * 60,
         )

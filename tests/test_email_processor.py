@@ -520,6 +520,20 @@ class EmailProcessorTests(unittest.TestCase):
         self.assertIn("refused 3 times", self._quarantined()[0])
         self.assertEqual(json.load(open(os.path.join(self.temp_dir.name, "email_send_failures.json"))), {})
 
+    def test_invalid_email_stays_queued_until_it_is_in_the_quarantine(self):
+        self._queue_and_smtp({})
+        self.email_processor.gb_db.add_outgoing_email({"recipient": "x@example.com", "subject": "", "body": ""})
+        gb_db = self.email_processor.gb_db
+        with mock.patch.object(gb_db, "add_outgoing_email_quarantine", side_effect=RuntimeError("database is locked")), \
+             self.assertLogs(level="ERROR"):
+            self.email_processor.send_pending_outgoing_emails()
+        self.assertEqual(self._queued(), ["x@example.com"])      # not lost
+        self.assertEqual(self._quarantined(), [])
+        with mock.patch.object(gb_db, "prune_outgoing_email_quarantine", side_effect=RuntimeError("busy")):
+            self.email_processor.send_pending_outgoing_emails()
+        self.assertEqual(self._queued(), [])
+        self.assertEqual(self._quarantined(), ["missing recipient/subject/body"])
+
     def test_temporarily_refused_email_waits_without_blocking_or_quarantine(self):
         smtplib = self.email_processor.smtplib
         sent = self._queue_and_smtp({"bad@example.com": smtplib.SMTPDataError(451, b"try again later")})
