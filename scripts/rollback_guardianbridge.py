@@ -14,9 +14,14 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from scripts.backup_guardianbridge import is_database_backup
 
 DEFAULT_BASE_DIR = Path("/opt/GuardianBridge")
 
@@ -26,7 +31,7 @@ def _timestamp() -> str:
 
 
 def _find_backups(auto_backup_dir: Path) -> list[Path]:
-    backups = [p for p in auto_backup_dir.glob("guardianbridge_db_*.db") if p.is_file()]
+    backups = [p for p in auto_backup_dir.glob("guardianbridge_db_*.db") if p.is_file() and is_database_backup(p)]
     backups.sort(key=lambda p: p.stat().st_mtime, reverse=True)
     return backups
 
@@ -35,23 +40,28 @@ def _sqlite_backup(source_db: Path, dest_db: Path) -> None:
     if not source_db.exists():
         raise FileNotFoundError(f"Source DB not found: {source_db}")
     dest_db.parent.mkdir(parents=True, exist_ok=True)
-    if dest_db.exists():
-        dest_db.unlink()
-    src_conn = None
-    dst_conn = None
+    fd, name = tempfile.mkstemp(prefix=".restore-", suffix=".db", dir=dest_db.parent)
+    os.close(fd)
+    temporary = Path(name)
     try:
-        src_conn = sqlite3.connect(str(source_db), timeout=30, check_same_thread=False)
-        src_conn.execute("PRAGMA busy_timeout=30000")
-        dst_conn = sqlite3.connect(str(dest_db), timeout=30, check_same_thread=False)
-        dst_conn.execute("PRAGMA busy_timeout=30000")
-        with dst_conn:
-            src_conn.backup(dst_conn)
-            dst_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-    finally:
-        if dst_conn is not None:
-            dst_conn.close()
-        if src_conn is not None:
+        src_conn = sqlite3.connect(source_db.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
+        try:
+            dst_conn = sqlite3.connect(str(temporary), timeout=30)
+            try:
+                src_conn.backup(dst_conn)
+                if dst_conn.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                    raise sqlite3.DatabaseError("Restored database failed integrity check")
+            finally:
+                dst_conn.close()
+        finally:
             src_conn.close()
+        # The old database's write-ahead log and shared-memory files must not outlive it: SQLite would
+        # replay them on top of the restored file and silently mix the two databases.
+        for suffix in ("-wal", "-shm"):
+            Path(str(dest_db) + suffix).unlink(missing_ok=True)
+        os.replace(temporary, dest_db)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _run_systemctl(service_name: str, *args: str) -> subprocess.CompletedProcess:

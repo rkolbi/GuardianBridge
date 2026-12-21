@@ -18,6 +18,7 @@ Exit codes: 0 ok, 1 nothing copied / error, 2 destination drive not mounted.
 import argparse
 import io
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -36,12 +37,15 @@ except Exception:  # settings import should never stop a backup
     settings = None
 
 
+from scripts.backup_guardianbridge import is_database_backup
+
+
 def _setting(name, default):
     return getattr(settings, name, default) if settings is not None else default
 
 
 def newest_db_backup(backup_dir: Path):
-    candidates = sorted(backup_dir.glob("guardianbridge_db_*.db"), key=lambda p: p.stat().st_mtime, reverse=True)
+    candidates = sorted((p for p in backup_dir.glob("guardianbridge_db_*.db") if p.is_file() and is_database_backup(p)), key=lambda p: p.stat().st_mtime, reverse=True)
     return candidates[0] if candidates else None
 
 
@@ -79,12 +83,20 @@ def prune(dest_dir: Path, keep_days: int) -> int:
     """Remove copies older than keep_days, but never the newest database copy: if backups
     stopped for a month, the drive must still hold the last good one."""
     cutoff = time.time() - keep_days * 86400
-    newest_db = newest_db_backup(dest_dir)
+    try:
+        paths = list(dest_dir.iterdir())
+        databases = [p for p in paths if p.is_file() and is_database_backup(p)]
+        newest_db = max(databases, key=lambda p: p.stat().st_mtime, default=None)
+        candidates = [p for p in paths if p.is_file() and not p.is_symlink()
+                      and (is_database_backup(p) or re.fullmatch(
+                          r"(?:radio_config_\d{8}\.json|env_\d{8}\.txt|rebuild_kit_\d{8}\.tar\.gz)", p.name))]
+        expired = [p for p in candidates if p != newest_db and p.stat().st_mtime < cutoff]
+    except OSError:
+        return 0
     removed = 0
-    for path in dest_dir.iterdir():
-        if path.is_file() and path.stat().st_mtime < cutoff and path.name != "LATEST.txt" and path != newest_db:
-            path.unlink()
-            removed += 1
+    for path in expired:
+        path.unlink()
+        removed += 1
     return removed
 
 

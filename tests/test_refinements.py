@@ -423,7 +423,7 @@ class SettingsDocsTests(unittest.TestCase):
     def test_every_setting_is_documented(self):
         import re
         code = (ROOT / "settings.py").read_text()
-        keys = set(re.findall(r'(?:getenv|_getenv_\w+|_env_\w+|_env)\(\s*["\']([A-Z0-9_]+)', code))
+        keys = set(re.findall(r'(?:getenv|_getenv_\w+|_env_\w+|_env|_forecast_time|_interval)\(\s*["\']([A-Z0-9_]+)', code))
         for php in (ROOT / "www").rglob("*.php"):
             keys |= set(re.findall(r"gb_get_env_value\(\s*'([A-Z0-9_]+)'", php.read_text()))
         example = set(re.findall(r"(?m)^#?([A-Z][A-Z0-9_]+)=", (ROOT / ".env.example").read_text()))

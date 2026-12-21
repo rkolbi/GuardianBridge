@@ -28,6 +28,8 @@ from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE_DIR))
+from scripts.backup_guardianbridge import is_database_backup
+
 import settings  # noqa: E402
 
 KEY_TABLES = ("subscribers",)
@@ -145,7 +147,7 @@ def run(db_path, backup_dir, drive_dir, result_path, interval_hours):
         if drive_dir:
             sources.append(("backup drive", Path(drive_dir)))
         for label, folder in sources:
-            files = sorted(folder.glob("guardianbridge_db_*.db"), key=lambda p: p.stat().st_mtime) if folder.is_dir() else []
+            files = sorted((p for p in folder.glob("guardianbridge_db_*.db") if p.is_file() and is_database_backup(p)), key=lambda p: p.stat().st_mtime) if folder.is_dir() else []
             if not files:
                 problems.append(f"{label}: no database backup found in {folder}")
                 continue

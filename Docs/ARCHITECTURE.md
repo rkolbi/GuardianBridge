@@ -293,6 +293,12 @@ The panels use `data/dispatcher_status.json`. Current gauges include `health.uns
 
 The readiness display reads the deployment marker’s modification time and the configured `SERVER_VERSION`. The external copy job records a verified database copy using `LATEST.txt` on the drive and `data/external_backup.ok` for the configured destination. The restore drill retains the last successful timestamp across later failures. A release manifest’s `file_sha256` entries cover archived file bytes.
 
+Recovery tools select timestamped database backups using the shared filename
+check in `scripts/backup_guardianbridge.py`. Pre-rollback snapshots are excluded.
+Rollback validates a temporary copy beside the destination before replacing it.
+USB retention only removes recognized backup files and skips pruning if the
+directory cannot be listed.
+
 ## Database layout · 1.6
 
 SQLite is used for runtime state in `data/guardianbridge.db`:

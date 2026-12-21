@@ -12,6 +12,8 @@
 # settings.py
 
 import os
+import logging
+from datetime import datetime
 from dotenv import load_dotenv
 
 # Load environment variables from .env file
@@ -28,6 +30,7 @@ def _getenv_int(name: str, default: int) -> int:
     try:
         return int(raw)
     except (TypeError, ValueError):
+        logging.warning("Invalid %s=%r; using %r", name, raw, default)
         return default
 
 def _getenv_float(name: str, default: float) -> float:
@@ -40,7 +43,43 @@ def _getenv_float(name: str, default: float) -> float:
     try:
         return float(raw)
     except (TypeError, ValueError):
+        logging.warning("Invalid %s=%r; using %r", name, raw, default)
         return default
+
+def _getenv_bool(name, default):
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    value = raw.strip().lower()
+    if value in ("true", "1", "yes", "on", "t"):
+        return True
+    if value in ("false", "0", "no", "off", "f"):
+        return False
+    logging.warning("Invalid %s=%r; using %r", name, raw, default)
+    return default
+
+
+def _interval(name, default):
+    value = _getenv_int(name, default)
+    if value < 1:
+        logging.warning("Invalid %s=%r; using 1", name, value)
+        return 1
+    return value
+
+
+def _forecast_time(name, default):
+    value = os.getenv(name, default).strip()
+    if not value:
+        return ""
+    try:
+        datetime.strptime(value, "%H:%M")
+        if len(value) != 5:
+            raise ValueError()
+    except ValueError:
+        logging.warning("Invalid %s=%r; expected HH:MM, skipping", name, value)
+        return ""
+    return value
+
 
 # --- Core Application Settings ---
 # Geographic coordinates for the GuardianBridge's location.
@@ -121,15 +160,15 @@ EMAIL_BLOCKLIST_FILE = os.path.join(DATA_DIR, 'email_blocklist.json')
 
 # --- Scheduled Broadcast Intervals ---
 # Frequency (in minutes) for broadcasting NWS weather alerts.
-WEATHER_ALERT_INTERVAL_MINS = _getenv_int("WEATHER_ALERT_INTERVAL_MINS", 15)
+WEATHER_ALERT_INTERVAL_MINS = _interval("WEATHER_ALERT_INTERVAL_MINS", 15)
 # Frequency (in minutes) for broadcasting current weather conditions.
-WEATHER_UPDATE_INTERVAL_MINS = _getenv_int("WEATHER_UPDATE_INTERVAL_MINS", 30)
+WEATHER_UPDATE_INTERVAL_MINS = _interval("WEATHER_UPDATE_INTERVAL_MINS", 30)
 # Max age (in minutes) for weather observations before they are treated as stale.
 WEATHER_DATA_MAX_AGE_MINUTES = _getenv_int("WEATHER_DATA_MAX_AGE_MINUTES", 120)
 WEATHER_MAX_STATIONS = max(1, _getenv_int("WEATHER_MAX_STATIONS", 5))  # nearest observation stations tried per run
 # Also read each station's raw report (METAR) from NWS: it has a new reading minutes after the
 # station sends it, while api.weather.gov can be an hour or more behind.
-WEATHER_STATION_REPORTS = (os.getenv("WEATHER_STATION_REPORTS", "True") or "True").strip().lower() in ("true", "1", "t", "yes")
+WEATHER_STATION_REPORTS = _getenv_bool("WEATHER_STATION_REPORTS", True)
 NWS_POINTS_CACHE_FILE = os.path.join(DATA_DIR, "nws_points_cache.json")
 NWS_POINTS_CACHE_HOURS = 24
 # Minutes before a node is considered stale in the UI.
@@ -180,14 +219,14 @@ OUTGOING_EMAIL_QUARANTINE_MAX = _getenv_int("OUTGOING_EMAIL_QUARANTINE_MAX", 500
 # --- Daily Forecast Broadcast Times ---
 # Times of day (HH:MM) when daily weather forecasts are broadcast.
 # These values are read from environment variables and can be configured.
-morning_time = os.getenv("FORECAST_MORNING_SEND_TIME", "07:00").strip()
-afternoon_time = os.getenv("FORECAST_AFTERNOON_SEND_TIME", "19:00").strip()
+morning_time = _forecast_time("FORECAST_MORNING_SEND_TIME", "07:00")
+afternoon_time = _forecast_time("FORECAST_AFTERNOON_SEND_TIME", "19:00")
 
 # A list of valid forecast send times, filtering out any empty entries.
 FORECAST_SEND_TIMES = [t for t in [morning_time, afternoon_time] if t]
 # Sunrise/sunset and moonrise/moonset (U.S. Naval Observatory yearly tables, downloaded once a
 # year for LATITUDE/LONGITUDE and used offline) added to the forecast messages.
-SUN_MOON_TIMES = (os.getenv("SUN_MOON_TIMES", "True") or "True").strip().lower() in ("true", "1", "t", "yes")
+SUN_MOON_TIMES = _getenv_bool("SUN_MOON_TIMES", True)
 SUN_MOON_FILE = os.path.join(DATA_DIR, "sun_moon.json")
 
 
@@ -201,12 +240,12 @@ HTTP_RETRY_BACKOFF = 2
 
 # --- SOS Notification Settings ---
 # Boolean flags to enable/disable email notifications for different SOS types.
-SOS_EMAIL_ENABLED = os.getenv("SOS_EMAIL_ENABLED", 'False').lower() in ('true', '1', 't')
-SOSM_EMAIL_ENABLED = os.getenv("SOSM_EMAIL_ENABLED", 'False').lower() in ('true', '1', 't')
-SOSF_EMAIL_ENABLED = os.getenv("SOSF_EMAIL_ENABLED", 'False').lower() in ('true', '1', 't')
-SOSP_EMAIL_ENABLED = os.getenv("SOSP_EMAIL_ENABLED", 'False').lower() in ('true', '1', 't')
+SOS_EMAIL_ENABLED = _getenv_bool("SOS_EMAIL_ENABLED", False)
+SOSM_EMAIL_ENABLED = _getenv_bool("SOSM_EMAIL_ENABLED", False)
+SOSF_EMAIL_ENABLED = _getenv_bool("SOSF_EMAIL_ENABLED", False)
+SOSP_EMAIL_ENABLED = _getenv_bool("SOSP_EMAIL_ENABLED", False)
 # Treat SOS/SOSM/SOSF/SOSP sent on the public channel (not a DM to the gateway) as a real SOS.
-PUBLIC_CHANNEL_SOS_ENABLED = os.getenv("PUBLIC_CHANNEL_SOS_ENABLED", 'False').strip().lower() in ('true', '1', 't', 'yes')
+PUBLIC_CHANNEL_SOS_ENABLED = _getenv_bool("PUBLIC_CHANNEL_SOS_ENABLED", False)
 # Lists of email addresses to receive notifications for different SOS types.
 SOS_EMAIL_RECIPIENTS = [email.strip() for email in os.getenv("SOS_EMAIL_RECIPIENTS", "").split(',') if email.strip()]
 SOSM_EMAIL_RECIPIENTS = [email.strip() for email in os.getenv("SOSM_EMAIL_RECIPIENTS", "").split(',') if email.strip()]
@@ -238,7 +277,7 @@ RADIO_MAX_CONSECUTIVE_SEND_FAILURES = _getenv_int("RADIO_MAX_CONSECUTIVE_SEND_FA
 
 # --- NOAA WEATHER RADIO (RTL-SDR) ---
 # Decode NOAA Weather Radio SAME alerts when an RTL-SDR dongle is attached (works without internet).
-NOAA_SDR_ENABLED = (os.getenv("NOAA_SDR_ENABLED") or 'True').strip().lower() in ('true', '1', 't', 'yes')
+NOAA_SDR_ENABLED = _getenv_bool("NOAA_SDR_ENABLED", True)
 # NOAA Weather Radio frequency in MHz (162.400-162.550). Blank = scan and use the strongest station.
 NOAA_FREQUENCY_MHZ = (os.getenv("NOAA_FREQUENCY_MHZ") or "").strip()
 # auto = scan and use the strongest station; manual = always NOAA_FREQUENCY_MHZ.
@@ -252,14 +291,14 @@ NOAA_SDR_GAIN = (os.getenv("NOAA_SDR_GAIN") or "").strip()  # blank = automatic 
 NOAA_SDR_PPM = _getenv_int("NOAA_SDR_PPM", 0)
 SAME_ALERTS_FILE = os.path.join(DATA_DIR, "same_alerts.json")
 # Local and state emergency alerts from FEMA's public IPAWS feed (fema_alerts.py), for SAME_FIPS_CODES.
-FEMA_ALERTS_ENABLED = (os.getenv("FEMA_ALERTS_ENABLED") or 'True').strip().lower() in ('true', '1', 't', 'yes')
+FEMA_ALERTS_ENABLED = _getenv_bool("FEMA_ALERTS_ENABLED", True)
 FEMA_ALERTS_FILE = os.path.join(DATA_DIR, "fema_alerts.json")
 SAME_RECEIVER_STATUS_FILE = os.path.join(DATA_DIR, "same_receiver_status.json")
 # Live station audio for the MAP/MOP "Weather radio" button (noaa_audio.py). Off = the receiver
 # pipes rtl_fm straight into the decoder exactly as before.
-NOAA_AUDIO_ENABLED = (os.getenv("NOAA_AUDIO_ENABLED") or 'True').strip().lower() in ('true', '1', 't', 'yes')
+NOAA_AUDIO_ENABLED = _getenv_bool("NOAA_AUDIO_ENABLED", True)
 # Warn when the receiver hears only static (antenna down): see noaa_audio.SignalMonitor.
-NOAA_SIGNAL_CHECK = (os.getenv("NOAA_SIGNAL_CHECK") or 'True').strip().lower() in ('true', '1', 't', 'yes')
+NOAA_SIGNAL_CHECK = _getenv_bool("NOAA_SIGNAL_CHECK", True)
 NOAA_AUDIO_SOCKET = os.path.join(DATA_DIR, "noaa_audio.sock")
 # The first message of a new life-threatening warning (tornado, severe thunderstorm, flash flood,
 # extreme wind, tsunami, evacuation, civil danger...) is sent as a Meshtastic alert, which phone
@@ -304,7 +343,7 @@ SAFETY_TIMER_REMIND_MINS = _getenv_int("SAFETY_TIMER_REMIND_MINS", 10)
 SAFETY_TIMER_SOS_AFTER_MINS = _getenv_int("SAFETY_TIMER_SOS_AFTER_MINS", 15)
 
 # --- COMMUNITY STOCK (offer, request, reserve and hand over supplies over the mesh) ---
-STOCK_ENABLED = (os.getenv("STOCK_ENABLED", "True") or "True").strip().lower() in ("true", "1", "t", "yes")
+STOCK_ENABLED = _getenv_bool("STOCK_ENABLED", True)
 # A reservation is held this long; then the item is available again.
 STOCK_RESERVE_HOURS = max(1, _getenv_int("STOCK_RESERVE_HOURS", 4))
 # How long an offer is listed when the member does not say (they can give e.g. 8h, 2d, tonight).

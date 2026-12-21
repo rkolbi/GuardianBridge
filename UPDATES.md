@@ -1,5 +1,14 @@
 ## GuardianBridge v1.6 "Vigil"
 
+### December 21, 2026 · Settings and backup safety
+
+- Invalid numeric and boolean settings now produce warnings and use defaults.
+  Weather intervals cannot be below one minute; invalid forecast times are skipped.
+- Rollback checks the restored database before replacing the destination.
+- USB cleanup removes only recognized backup files. Safety snapshots are excluded
+  from ordinary backup selection and restore drills.
+
+
 ### December 21, 2026 · SOS safety and delivery
 
 - An SOS sender cannot acknowledge their own alert. Only responders, admins and originally

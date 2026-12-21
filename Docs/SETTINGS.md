@@ -6,6 +6,15 @@ After changing `.env` by hand, restart the dispatcher (MAP > Settings > **Restar
 
 Yes/no settings accept `True`/`False`, `1`/`0` or `yes`/`no`. Times are 24-hour `HH:MM` in the gateway's time zone.
 
+## Setting formats
+
+Boolean settings accept `true`, `1`, `yes`, `on` and `t` for true, and
+`false`, `0`, `no`, `off` and `f` for false, ignoring case and surrounding spaces.
+Unrecognized values use the default and produce a warning. Invalid numbers also
+use the default with a warning. Weather broadcast intervals must be at least
+one minute; smaller values are set to one. Forecast times use 24-hour HH:MM;
+blank or invalid times are skipped, with a warning for invalid values.
+
 ## Location and identity
 
 | Setting | Default | MAP | What it does |

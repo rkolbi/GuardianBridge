@@ -8,6 +8,7 @@ Designed for cron or systemd-timer usage.
 
 import argparse
 import sqlite3
+import re
 from contextlib import closing
 import sys
 from datetime import datetime
@@ -16,6 +17,10 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 
 DEFAULT_BASE_DIR = Path("/opt/GuardianBridge")
+
+
+def is_database_backup(path):
+    return bool(re.fullmatch(r"guardianbridge_db_\d{8}_\d{6}\.db", path.name))
 
 
 def _timestamp():

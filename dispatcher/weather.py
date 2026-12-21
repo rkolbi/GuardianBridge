@@ -621,7 +621,11 @@ def handle_periodic_weather_broadcasts(now: datetime, initial_broadcast: bool = 
 
 def handle_daily_forecasts(now: datetime) -> None:
     for time_str in settings.FORECAST_SEND_TIMES:
-        broadcast_time = datetime.strptime(time_str, "%H:%M").time()
+        try:
+            broadcast_time = datetime.strptime(time_str, "%H:%M").time()
+        except (TypeError, ValueError):
+            logging.warning("Invalid forecast time %r; skipping", time_str)
+            continue
         # Due from the scheduled minute until FORECAST_GRACE_MINS later, so a restart or a
         # slow cycle at the exact minute does not skip the day's forecast.
         minutes_since = (now.hour * 60 + now.minute) - (broadcast_time.hour * 60 + broadcast_time.minute)
