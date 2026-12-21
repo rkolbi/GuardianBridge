@@ -102,7 +102,7 @@ receiving"**: check the antenna connection first, then swap the radio (section 7
 
 **SOS facts:** an SOS goes to responders tagged for that type. If none are tagged, it goes to
 all SOS responders and admins. If no assigned responder has been heard in six hours, the gateway widens the group. If nobody is reachable, or nobody acknowledges or responds within five minutes, alert subscribers receive a wider alert. Locations are sent as plain coordinates
-(`36.58777, -92.05063`) that work on any GPS or paper map, plus a map link.
+(`40.71278, -74.00597`) that work on any GPS or paper map, plus a map link.
 
 ---
 
@@ -167,15 +167,15 @@ The receiver is an RTL-SDR dongle (tested with an **RTL-SDR Blog V3**) tuned to 
   refreshed every Sunday (`scripts/update_nwr_stations.py`; a failed download keeps the old list).
 * **SAME Location Codes**: tick your county in *Stations near this gateway* (then Save NOAA Settings),
   or in *All stations by state* (then **Apply** there; it changes only the codes shown on that
-  page, so codes from other states stay). The field can also be typed (e.g. 029091). A code starting with
-  1-9 is part of a county (partial county alerting): 829091 = south Howell County. A whole-county
+  page, so codes from other states stay). The field can also be typed (e.g. 036061). A code starting with
+  1-9 is part of a county (partial county alerting): 836061 = south New York County. A whole-county
   code takes alerts for every part; a part code takes alerts for that part and the whole county.
 * **Scan now** measures all 7 channels (about 30 seconds); reload the Radio tab to see the signal
   table, strongest first, with the likely station for each. "use this" picks that channel: then
   **Save NOAA Settings**. With a station chosen, a scan only reports; the station does not change.
 * Every SAME message is decoded: all NWS event codes (https://www.weather.gov/nwr/eventcodes), the
   national EAS codes, and newer codes by their last letter (Warning, Watch, Emergency, Statement).
-  Alerts name their area ("Tornado Warning for Howell County, MO (south) until ...").
+  Alerts name their area ("Tornado Warning for New York County, NY (south) until ...").
 * Changes apply within about 10 seconds; no restart. The Readiness card shows the station and
   "(auto)" or "(manual)".
 * Check: when the local station sends its weekly test, alert subscribers receive
