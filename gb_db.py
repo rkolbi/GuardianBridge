@@ -92,6 +92,8 @@ def init_db():
     with _conn() as conn:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("BEGIN IMMEDIATE")  # serialize migrations across dispatcher and cron
+        from dispatcher.mesh_insights import init_schema
+        init_schema(conn)
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS subscribers (
@@ -813,6 +815,8 @@ def fetch_outgoing_emails():
             data = {}
         data["id"] = row["id"]
         messages.append(data)
+    # Stable sort: urgent alerts first, FIFO within each priority.
+    messages.sort(key=lambda message: not bool(message.get("is_sos")))
     return messages
 
 
@@ -1911,7 +1915,10 @@ def journal_outgoing_mesh(payload, priority=False, created_at=None):
             "INSERT INTO outgoing_mesh (priority, payload_json, created_at) VALUES (?, ?, ?)",
             (1 if priority else 0, json.dumps(payload), float(created_at if created_at is not None else time.time())),
         )
-        return cur.lastrowid
+        jid = cur.lastrowid
+        from dispatcher.mesh_insights import history_start
+        history_start(conn, jid, payload, float(created_at if created_at is not None else time.time()))
+        return jid
 
 
 def delete_outgoing_mesh(journal_id):

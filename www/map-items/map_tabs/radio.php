@@ -11,6 +11,44 @@
                     </div>
                 </div>
 
+                <div class="card p-6 mb-6" id="gb-mesh-health">
+                    <h2 class="text-2xl font-bold mb-4 text-slate-100">Mesh Health</h2>
+                    <p id="gb-mesh-summary" aria-live="polite">Loading mesh observations…</p>
+                    <div id="gb-mesh-gateway"></div>
+                    <p class="text-slate-400 text-sm mt-3">Readings come from reports received by this gateway. Missing or older readings may not reflect current conditions.</p>
+                    <div style="display:flex;gap:0.75rem;align-items:center;flex-wrap:wrap;margin:1rem 0">
+                        <label>Filter nodes <input id="gb-mesh-filter" type="search" placeholder="Name or node ID"></label>
+                        <label><input id="gb-mesh-recent" type="checkbox"> Recently heard only</label>
+                    </div>
+                    <div id="gb-mesh-node-health" style="overflow-x:auto"></div>
+                    <section style="margin-top:1.5rem;border-top:1px solid #64748b;padding-top:1rem" aria-labelledby="gb-delivery-title">
+                        <h3 id="gb-delivery-title" class="text-xl font-bold mb-4 text-slate-100">Message Delivery History</h3>
+                        <p class="text-slate-400 text-sm">Recent outgoing radio packets. A radio acknowledgment does not confirm that a person read a message.</p>
+                        <h4>Message Health</h4>
+                        <div style="display:flex;gap:0.75rem;align-items:center;flex-wrap:wrap;margin:0.75rem 0">
+                            <label>Last activity <select id="gb-delivery-window">
+                                <option value="3600">1 hour</option>
+                                <option value="86400" selected>24 hours</option>
+                                <option value="604800">7 days</option>
+                            </select></label>
+                        </div>
+                        <div id="gb-delivery-summary" aria-live="polite">Loading delivery history…</div>
+                        <p class="text-slate-400 text-sm">Counts show each packet’s latest recorded outcome in the selected period. Broadcasts and relay reports do not confirm destination delivery.</p>
+                        <div style="display:flex;gap:0.75rem;align-items:center;flex-wrap:wrap;margin:1rem 0">
+                            <label>Search messages <input id="gb-delivery-filter" type="search" placeholder="Node, text or status"></label>
+                            <label>Outcome <select id="gb-delivery-outcome">
+                                <option value="all">All outcomes</option>
+                                <option value="confirmed">Destination acknowledged</option>
+                                <option value="pending">Pending or retrying</option>
+                                <option value="unconfirmed">Unconfirmed</option>
+                                <option value="issue">Errors or timeouts</option>
+                            </select></label>
+                        </div>
+                        <div id="gb-delivery-history"></div>
+                        <button type="button" id="gb-delivery-more" hidden>Show more</button>
+                    </section>
+                </div>
+
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-6 mb-6">
                     <div class="card p-6" id="radio-identity-card" data-radio-part="identity"><?= gb_radio_part_identity($gb_radio, $data_dir, $csrf_token) ?></div>
                     <div class="card p-6" id="radio-backups-card" data-radio-part="backups"><?= gb_radio_part_backups($gb_radio, $data_dir, $csrf_token) ?></div>

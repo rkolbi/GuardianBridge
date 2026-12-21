@@ -225,7 +225,7 @@
             const staleBadge = getStaleBadge(lastHeardTs);
             return `
                 <tr class="${rowClass}" data-last-heard="${escapeHTML(String(lastHeardTs))}">
-                    <td class="p-3 font-mono ${indentClass}">${standDownForm}${sosIndicator}<button type="button" class="text-blue-400 hover:text-blue-300 open-dm-chat" data-node-id="${escapeHTML(node.node_id)}" data-node-name="${escapeHTML(node.name || node.node_id)}">${escapeHTML(node.node_id)}</button>${node.name ? `<span class="text-slate-400 font-sans ml-2">(${escapeHTML(node.name)})</span>` : ''}${sosRoleBadge}${safetyTimerBadge(node)}</td>
+                    <td class="p-3 font-mono ${indentClass}">${standDownForm}${sosIndicator}<button type="button" class="text-blue-400 hover:text-blue-300 open-dm-chat" data-node-id="${escapeHTML(node.node_id)}" data-node-name="${escapeHTML(node.name || node.node_id)}">${escapeHTML(node.node_id)}</button>${node.name ? `<span class="text-slate-400 font-sans ml-2">(${escapeHTML(node.name)})</span>` : ''} <button type="button" class="gb-mesh-node" data-node-id="${escapeHTML(node.node_id)}">Details</button>${sosRoleBadge}${safetyTimerBadge(node)}</td>
                     <td class="p-3 font-mono text-sm"><span class="last-heard" data-ts="${escapeHTML(String(lastHeardTs))}">${formatTimestamp(lastHeardTs)}</span><span class="last-heard-age ml-2 text-xs text-slate-400">${escapeHTML(lastHeardAge)}</span>${staleBadge}</td>
                     <td class="p-3">${escapeHTML(String(node.snr ?? ''))}</td>
                     <td class="p-3">${escapeHTML(String(node.hopsAway ?? ''))}</td>
@@ -302,6 +302,7 @@
                             <strong>${escapeHTML(node.node_id)} / ${escapeHTML(node.name || 'N/A')}</strong>
                             <hr class="popup-hr">
                             ${escapeHTML(node.full_name || 'No full name provided.')}
+                            <button type="button" class="gb-mesh-node" data-node-id="${escapeHTML(node.node_id)}">Mesh details / trace</button>
                             ${sosStatusHtml}
                             ${phonesHtml}
                             ${emailHtml}
@@ -355,5 +356,6 @@
                 map.fitBounds(markersToBound, { padding: [50, 50], maxZoom: 16, animate: false });
             }
             lastPositionsSignature = positionsSignature;
+            document.dispatchEvent(new CustomEvent('gb-mesh-map', {detail: {map, nodes}}));
         }
         

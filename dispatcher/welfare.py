@@ -3,12 +3,13 @@
 An admin starts a check (mesh command WELFARE START, or the MAP Welfare tab). Every
 subscriber gets a DM asking them to reply OK or HELP. Replies are tracked per check:
   OK / Y / YES  -> marked safe
-  HELP          -> marked needs help, and a normal SOS is raised for them
+  HELP [details] -> marked needs help, and a normal SOS is raised for them
   any SOS       -> marked needs help (the SOS runs as usual)
 People who have not answered get one reminder; the check closes automatically after
 WELFARE_AUTO_CLOSE_HOURS, and admins get a summary when it closes.
 """
 import logging
+import threading
 import time
 
 import gb_db
@@ -17,10 +18,14 @@ from . import core
 from .messaging import NoticeRetries, send_meshtastic_message, send_once
 
 _reminders = NoticeRetries()
+# Last known open check, used only when the database cannot be read.
+_check_lock = threading.RLock()
+_known_check = None
+_pending_help = set()
+
 
 PREFIX_WELFARE = "\U0001FA7A"  # stethoscope
 DEFAULT_QUESTION = "Welfare check: are you OK? Reply OK if you are safe, or HELP if you need help."
-HELP_WORDS = {"help"}
 OK_STATUS, HELP_STATUS, PENDING_STATUS = "ok", "help", "pending"
 
 
@@ -54,6 +59,9 @@ def start_welfare_check(started_by, message=None):
         question = f"{question} Reply OK if you are safe, or HELP if you need help."
     recipients = _recipients(exclude={started_by})
     check_id = gb_db.create_welfare_check(started_by, question, recipients)
+    global _known_check
+    with _check_lock:
+        _known_check = ({"id": check_id}, set(recipients))
     logging.warning(f"Welfare check {check_id} started by {started_by} for {len(recipients)} subscriber(s).")
     for node_id in recipients:
         # Normal (not priority) queue: an SOS always goes out before welfare messages.
@@ -62,11 +70,26 @@ def start_welfare_check(started_by, message=None):
 
 
 def _open_response(node_id):
-    check = gb_db.get_open_welfare_check()
-    if not check:
+    global _known_check
+    try:
+        check = gb_db.get_open_welfare_check()
+        if not check:
+            with _check_lock:
+                _known_check = None
+            return None, None
+        response = gb_db.get_welfare_response(check["id"], node_id)
+        # Refresh membership for outage handling, including after a restart.
+        members = {r["node_id"] for r in gb_db.list_welfare_responses(check["id"])}
+        with _check_lock:
+            _known_check = (check, members)
+        return check, response
+    except Exception:
+        logging.exception("Could not read welfare check")
+        with _check_lock:
+            known = _known_check
+            if known and node_id in known[1]:
+                return known[0], {"status": PENDING_STATUS}
         return None, None
-    response = gb_db.get_welfare_response(check["id"], node_id)
-    return check, response
 
 
 def handle_welfare_ok(node_id):
@@ -91,26 +114,42 @@ def handle_welfare_ok(node_id):
 
 
 def intercept_help(node_id, text):
-    """A bare HELP from someone in an open welfare check raises an SOS. Returns True if handled."""
+    """HELP with optional details raises an SOS for a member in an open check."""
     words = (text or "").strip().lower().rstrip("!.?").split()
-    if words != ["help"] and words != ["help", "me"]:
+    if not words or words[0] != "help":
         return False
     check, response = _open_response(node_id)
     if not response:
         return False
-    gb_db.set_welfare_response(check["id"], node_id, HELP_STATUS)
-    logging.warning(f"Welfare check {check['id']}: {node_id} needs HELP. Raising SOS.")
+    logging.warning("Welfare check %s: %s needs HELP. Raising SOS.", check["id"], node_id)
     from .sos import handle_sos_alert
 
-    handle_sos_alert(node_id, "SOS", "Welfare check: needs help")
+    # Create the incident first. If creation raises, leave the response pending so
+    # another HELP can retry. SOS creation itself handles a failed database write.
+    if not handle_sos_alert(node_id, "SOS", "Welfare check: needs help" if len(words) == 1 or words == ["help", "me"]
+                            else "Welfare check: " + text.strip()):
+        return False
+    _mark_help(check["id"], node_id)
     return True
+
+
+def _mark_help(check_id, node_id):
+    try:
+        gb_db.set_welfare_response(check_id, node_id, HELP_STATUS)
+    except Exception:
+        with _check_lock:
+            _pending_help.add((check_id, node_id))
+        logging.exception("Could not record welfare HELP for %s; SOS remains active", node_id)
+    else:
+        with _check_lock:
+            _pending_help.discard((check_id, node_id))
 
 
 def note_sos_from(node_id):
     """Someone in an open welfare check sent an SOS: mark them as needing help."""
     check, response = _open_response(node_id)
     if response:
-        gb_db.set_welfare_response(check["id"], node_id, HELP_STATUS)
+        _mark_help(check["id"], node_id)
 
 
 def summarize(check_id, max_names=4):
@@ -142,9 +181,12 @@ def end_welfare_check(closed_by, reason=None):
     check = gb_db.get_open_welfare_check()
     if not check:
         return None
+    global _known_check
     with core.mesh_scope_lock:
         if not gb_db.close_welfare_check(check["id"], closed_by):
             return None
+    with _check_lock:
+        _known_check = None
     summary = summarize(check["id"])
     if reason:
         summary += f" ({reason})"
@@ -178,6 +220,16 @@ def _email_report(check_id, summary):
 def run_welfare_tasks(now=None):
     """Periodic: one reminder to people who have not answered; auto-close old checks."""
     check = gb_db.get_open_welfare_check()
+    with _check_lock:
+        pending_help = list(_pending_help)
+    for check_id, node_id in pending_help:
+        # A cleared SOS must not be marked as needing help by a delayed retry.
+        from .sos import _active_sos_entries_for
+        if not check or check["id"] != check_id or not _active_sos_entries_for(node_id):
+            with _check_lock:
+                _pending_help.discard((check_id, node_id))
+        else:
+            _mark_help(check_id, node_id)
     if not check:
         return
     now_ts = time.time()

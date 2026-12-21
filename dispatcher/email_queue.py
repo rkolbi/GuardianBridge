@@ -49,7 +49,7 @@ def queue_sos_email_notification(sos_code, subject, body, extra_recipients=None,
         except Exception as e:
             logging.error(f"Could not collect admin emails for SOS fallback: {e}")
         enabled = True
-    if not enabled:
+    if not enabled and not extra_recipients:
         return
 
     user_recipients = extra_recipients if extra_recipients else set()

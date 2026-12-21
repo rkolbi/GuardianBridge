@@ -11,6 +11,7 @@
         'counts' => (object)($gb_cnt ?? []),
     ], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
 </script>
+<script src="/map-items/mesh_insights_ui.js?v=<?= @filemtime(__DIR__ . '/mesh_insights_ui.js') ?: 1 ?>"></script>
 <script src="/map-items/map_app.js?v=<?= @filemtime(__DIR__ . '/map_app.js') ?: 1 ?>"></script>
 <script>
     // Live cards (gb_live.js): the open tab's cards update by themselves, without a page reload.

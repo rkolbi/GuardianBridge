@@ -1316,6 +1316,12 @@ def _execute_command_payload(command_data: dict[str, Any], source_file: str) -> 
         processed_details.update(op=command_data.get("op"), item_id=item_id, ok=ok, result=result_message)
         return "processed", processed_details
 
+    if cmd == "mesh_trace":
+        from .mesh_insights import request_trace
+        ok, result = request_trace(str(command_data.get("node_id") or ""))
+        processed_details.update(ok=ok, result=result)
+        return "processed", processed_details
+
     if cmd == "radio":
         from .radio import RadioChangeRefused, handle_command as radio_command
 

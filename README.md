@@ -364,3 +364,6 @@ FOR A PARTICULAR PURPOSE. See the full license text in [`LICENSE`](LICENSE).
 
 Bundled web assets (Leaflet, Tailwind CSS, the Inter font) keep their own licenses: see
 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+
+
+For delivery history, mesh health, node diagnostics and reported map links, see [Mesh health and diagnostics](Docs/MESH_OBSERVABILITY.md).

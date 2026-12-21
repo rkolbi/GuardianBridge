@@ -15,7 +15,14 @@ GuardianBridge has a core dispatcher package and supporting services. The dispat
 - Command parsing and user/admin command handlers.
 
 `dispatcher/sos.py`
-- SOS workflow, responder coordination, escalations, and SOS log updates.
+- SOS workflow, responder coordination, escalations, and SOS log updates. Senders cannot
+  acknowledge their own SOS. Only tagged responders, admins and the original alert audience
+  stop the ACK timeout escalation; other replies are recorded without stopping it.
+- Personal radio contacts remain in the audience for updates, unresponsive escalation and
+  stand-down. Personal email contacts receive the initial and stand-down notices even when
+  system SOS email is disabled. SOS email is processed before older ordinary email.
+- If an SOS cannot be saved, the dispatcher sends from memory and retries saving during its
+  periodic tasks. Unsaved state cannot survive a process or power failure.
 
 `dispatcher/safety_timer.py`
 - Member safety timers, overdue notices and conditional SOS creation. A timer-initiated SOS is
@@ -49,6 +56,8 @@ GuardianBridge has a core dispatcher package and supporting services. The dispat
 
 `dispatcher/health.py`, `dispatcher/welfare.py`, `dispatcher/profiles.py`
 - Readiness/health checks and admin notices, welfare checks, missing contact details.
+  HELP with optional details during an open welfare check raises an SOS before the welfare
+  response is marked as needing help. A failed incident creation can be retried.
 
 `dispatcher/stock.py`
 - Community stock (STOCK command): offers, needs, reservations, pickups, borrowed-item returns,

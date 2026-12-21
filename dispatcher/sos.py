@@ -1,4 +1,5 @@
 import logging
+import itertools
 import math
 from datetime import datetime
 from typing import Iterable, Optional, Set, Tuple
@@ -55,14 +56,14 @@ def _send_urgent(text: str, destination_id: str, drill: bool = False, incident=N
     """
     if drill:
         text = f"{DRILL_PREFIX} {text}"
-    if incident and incident.get("id"):
+    if incident and (incident.get("id") or 0) > 0:
         text += f" [#{incident['id']}]"
     send_meshtastic_message(text, destinationId=destination_id, wantAck=True, priority=True,
                              _scope=_incident_scope(incident))
 
 
 def _incident_scope(entry):
-    if not entry or not entry.get("id"):
+    if not entry or not entry.get("id") or entry["id"] < 0:
         return None
     kind = "sos" if entry.get("active") else "standdown"
     return f"{kind}:{entry['id']}"
@@ -189,8 +190,62 @@ def _best_known_position(node_id: str):
     return status.get("latitude"), status.get("longitude")
 
 
+# If SQLite is unavailable, keep live incidents in memory and persist them when it returns.
+# Access is serialized by sos_log_lock. Negative IDs never refer to database rows.
+_memory_sos = {}
+_saved_active_sos = {}
+_pending_sos_updates = {}
+_memory_ids = itertools.count(-1, -1)
+
+
+def _all_active_sos():
+    with core.sos_log_lock:
+        try:
+            saved = gb_db.load_active_sos_logs() or []
+            _saved_active_sos.clear()
+            _saved_active_sos.update((e["id"], e) for e in saved)
+        except Exception:
+            logging.exception("Could not read active SOS logs; using last known state")
+        saved = [_pending_sos_updates.get(i, e) for i, e in _saved_active_sos.items()]
+        return [e for e in saved if e.get("active")] + [e for e in _memory_sos.values() if e.get("active")]
+
+
+def _save_sos(entry_id, entry):
+    if entry_id < 0:
+        _memory_sos[entry_id] = entry
+        return
+    try:
+        gb_db.update_sos_log(entry_id, entry)
+        _pending_sos_updates.pop(entry_id, None)
+        if entry.get("active"):
+            _saved_active_sos[entry_id] = entry
+        else:
+            _saved_active_sos.pop(entry_id, None)
+    except Exception:
+        logging.exception("Could not update SOS #%s; retaining update in memory", entry_id)
+        # Keep the latest state until it can be written, including a pending clear.
+        _pending_sos_updates[entry_id] = entry
+
+
+def _flush_memory_sos():
+    with core.sos_log_lock:
+        try:
+            for entry_id, entry in list(_pending_sos_updates.items()):
+                gb_db.update_sos_log(entry_id, entry)
+                del _pending_sos_updates[entry_id]
+            for entry_id, entry in list(_memory_sos.items()):
+                with gb_db.write_transaction():
+                    new_id = gb_db.insert_sos_log(entry)
+                entry["id"] = new_id
+                if entry.get("active"):
+                    _saved_active_sos[new_id] = entry
+                del _memory_sos[entry_id]
+        except Exception:
+            logging.exception("Could not persist in-memory SOS state yet")
+
+
 def _active_sos_entries_for(node_id: str):
-    return [e for e in (gb_db.load_active_sos_logs() or []) if e.get("node_id") == node_id]
+    return [e for e in _all_active_sos() if e.get("node_id") == node_id]
 
 
 def _participants(entry) -> Set[str]:
@@ -244,12 +299,13 @@ def _commit_wide_alert(entry) -> None:
     if not hasattr(_commit_wide_alert, "retries"):
         _commit_wide_alert.retries = NoticeRetries()
     with core.sos_log_lock:
-        current = next((row for row in gb_db.load_active_sos_logs() if row["id"] == entry["id"]), None)
-        if not current or current.get("escalated_no_ack") or current.get("acknowledged_by") or current.get("responding_list"):
+        # _all_active_sos includes an SOS kept only in memory while the database is down.
+        current = next((row for row in _all_active_sos() if row["id"] == entry["id"]), None)
+        if not current or current.get("escalated_no_ack") or _has_qualified_response(current):
             return False
         def record():
             current["escalated_no_ack"] = True
-            gb_db.update_sos_log(current["id"], current)
+            _save_sos(current["id"], current)
         # Row IDs can be reused after a database reset; retry delays belong to an
         # incident, not to every future incident assigned the same row ID.
         retry_key = ("sos_wide", current["id"], current.get("node_id"), current.get("timestamp"))
@@ -260,7 +316,7 @@ def _commit_wide_alert(entry) -> None:
 # --- SOS lifecycle -------------------------------------------------------------
 
 def handle_sos_alert(sender_id: str, sos_code: str, message_payload: str, from_safety_timer: bool = False,
-                     timer_started=None) -> None:
+                     timer_started=None) -> bool:
     """from_safety_timer: raised by the member's safety timer, which ends the timer itself once
     the SOS is open (ending it here first lost the retry when saving the SOS failed).
     timer_started: that timer run's start; the SOS is saved only if the run still exists at
@@ -268,25 +324,22 @@ def handle_sos_alert(sender_id: str, sos_code: str, message_payload: str, from_s
     logging.info(f"SOS '{sos_code}' from {sender_id} with payload: '{message_payload}'. Initiating alert protocol.")
 
     if _handle_repeat_sos(sender_id, sos_code, message_payload):
-        return
+        return True
 
     drill = (message_payload or "").strip().upper() in DRILL_WORDS
     if drill and not _is_admin(sender_id):
         _sos_link_test(sender_id, sos_code)
-        return
+        return False
     if drill:
         message_payload = DRILL_PAYLOAD
     else:
-        try:
-            from .welfare import note_sos_from
-
-            note_sos_from(sender_id)
-        except Exception as e:
-            logging.error(f"Could not update welfare check for SOS from {sender_id}: {e}")
         if not from_safety_timer:
             from .safety_timer import end_for_sos
 
-            end_for_sos(sender_id)   # the SOS takes over from their safety timer
+            try:
+                end_for_sos(sender_id)   # the SOS takes over from their safety timer
+            except Exception:
+                logging.exception("Could not end safety timer for %s", sender_id)
 
     request_fresh_position(sender_id)
 
@@ -338,26 +391,40 @@ def handle_sos_alert(sender_id: str, sos_code: str, message_payload: str, from_s
                     mesh_recipients.add(found_id)
     mesh_recipients.discard(sender_id)
     reachable = {r for r in mesh_recipients if r in reachable or core.node_is_reachable(r)}
+    entry["personal_emails"] = sorted(email_recipients)
     entry["alerted"] = sorted(mesh_recipients)
     entry["unreachable"] = sorted(mesh_recipients - reachable)
     nobody_reachable = bool(mesh_recipients) and not reachable
 
+    stood_down = False
     with core.sos_log_lock, core.mesh_scope_lock:
-        with gb_db.write_transaction():
-            # BACK deletes the timer in its own write; writes take turns, so it is either
-            # done (no SOS) or comes after the SOS (BACK then points to CLEAR).
-            stood_down = timer_started is not None and not gb_db.safety_timer_run_exists(sender_id, timer_started)
-            if not stood_down:
-                if not drill:
-                    for previous in _active_sos_entries_for(sender_id):
-                        if is_drill(previous):
-                            previous.update(active=False, cleared_at=now_iso, cleared_by=sender_id,
-                                            cleared_reason="Superseded by real SOS")
-                            gb_db.update_sos_log(previous["id"], previous)
-                entry["id"] = gb_db.insert_sos_log(entry)
+        try:
+            with gb_db.write_transaction():
+                # BACK deletes the timer in its own write; writes take turns, so it is either
+                # done (no SOS) or comes after the SOS (BACK then points to CLEAR).
+                stood_down = timer_started is not None and not gb_db.safety_timer_run_exists(sender_id, timer_started)
+                if not stood_down:
+                    if not drill:
+                        for previous in _active_sos_entries_for(sender_id):
+                            if is_drill(previous):
+                                previous.update(active=False, cleared_at=now_iso, cleared_by=sender_id,
+                                                cleared_reason="Superseded by real SOS")
+                                _save_sos(previous["id"], previous)
+                    entry["id"] = gb_db.insert_sos_log(entry)
+        except Exception:
+            logging.exception("Could not save SOS from %s; handling from memory", sender_id)
+            entry["id"] = next(_memory_ids)
+            _memory_sos[entry["id"]] = entry
     if stood_down:
         logging.info(f"Safety timer SOS for {sender_id} not raised: they sent BACK meanwhile.")
-        return
+        return False
+    if not drill:
+        try:
+            from .welfare import note_sos_from
+
+            note_sos_from(sender_id)
+        except Exception:
+            logging.exception("Could not update welfare check for SOS from %s", sender_id)
     with core.active_sos_nodes_lock:
         core.active_sos_nodes.add(sender_id)
     if not drill:
@@ -447,6 +514,7 @@ def handle_sos_alert(sender_id: str, sos_code: str, message_payload: str, from_s
         )
     except Exception as e:
         logging.error(f"Could not queue SOS email for {sender_id}: {e}", exc_info=True)
+    return True
 
 
 def _sos_link_test(sender_id: str, sos_code: str) -> None:
@@ -477,13 +545,13 @@ def _handle_repeat_sos(sender_id: str, sos_code: str, message_payload: str) -> b
         # Sending a message shows they are alive: reset the check-in clock.
         entry["last_checkin_time"] = now_iso
         entry["checkin_attempts"] = 0
-        gb_db.update_sos_log(entry["id"], entry)
+        _save_sos(entry["id"], entry)
 
     responders, _ = get_sos_responders(entry["sos_type"], exclude={sender_id})
     if sos_code != entry["sos_type"]:
         extra, _ = get_sos_responders(sos_code, exclude={sender_id})
         responders |= extra
-    recipients = (responders | _participants(entry)) - {sender_id}
+    recipients = (responders | _participants(entry) | set(entry.get("alerted") or [])) - {sender_id}
 
     sender_name = _name_of(sender_id)
     drill = is_drill(entry)
@@ -523,7 +591,7 @@ def handle_sos_clear(sender_id: str, admin_clear: bool = False, reason: Optional
             entry["cleared_by"] = (actor or "admin") if admin_clear else sender_id
             if reason:
                 entry["cleared_reason"] = reason
-            gb_db.update_sos_log(entry["id"], entry)
+            _save_sos(entry["id"], entry)
     with core.active_sos_nodes_lock:
         core.active_sos_nodes.discard(sender_id)
 
@@ -539,7 +607,7 @@ def handle_sos_clear(sender_id: str, admin_clear: bool = False, reason: Optional
     responders = set()
     for entry in active_entries:
         tagged, _ = get_sos_responders(entry["sos_type"], exclude={sender_id})
-        responders |= tagged | _participants(entry)
+        responders |= tagged | _participants(entry) | set(entry.get("alerted") or [])
     responders.discard(sender_id)
 
     if responders:
@@ -561,7 +629,8 @@ def handle_sos_clear(sender_id: str, admin_clear: bool = False, reason: Optional
         "All responding units can stand down."
     )
     try:
-        queue_sos_email_notification(active_sos_code, email_subject, email_body)
+        queue_sos_email_notification(active_sos_code, email_subject, email_body,
+                                     extra_recipients=primary.get("personal_emails") or [])
     except Exception as e:
         logging.error(f"Could not queue stand-down email for {sender_id}: {e}", exc_info=True)
 
@@ -620,7 +689,7 @@ def _report_drill(entry, end_iso: str, reason: Optional[str]) -> None:
 
 def handle_sos_action_initial(sender_id: str, command: str) -> None:
     with core.sos_log_lock:
-        active_sos_events = gb_db.load_active_sos_logs() or []
+        active_sos_events = _all_active_sos()
 
     if not active_sos_events:
         _send_urgent(f"{core.PREFIX_BOT_RESPONSE} There are no active SOS alerts.", sender_id)
@@ -653,7 +722,7 @@ def handle_sos_action_initial(sender_id: str, command: str) -> None:
 
 def handle_sos_choice(responder_id: str, command: str, choice_num: int) -> None:
     with core.sos_log_lock:
-        active_sos_events = gb_db.load_active_sos_logs() or []
+        active_sos_events = _all_active_sos()
 
     selected = next((e for e in active_sos_events if e["id"] == choice_num), None)
     if not selected:
@@ -672,13 +741,17 @@ def handle_sos_ack(responder_id: str, target_sos_id: str, incident_id=None) -> N
         if not entries:
             return
         active_sos = entries[0]
+        if responder_id == target_sos_id:
+            _send_urgent(f"{core.PREFIX_BOT_RESPONSE} You can't acknowledge your own SOS; send OK to check in.",
+                         responder_id, is_drill(active_sos), active_sos)
+            return
         if responder_id in active_sos.get("acknowledged_by", []):
             already = True
         else:
             already = False
             active_sos.setdefault("acknowledged_by", []).append(responder_id)
             active_sos.setdefault("response_times", {}).setdefault(responder_id, datetime.now(core.local_tz).isoformat())
-            gb_db.update_sos_log(active_sos["id"], active_sos)
+            _save_sos(active_sos["id"], active_sos)
 
     drill = is_drill(active_sos)
     if already:
@@ -703,6 +776,10 @@ def handle_sos_responding(responder_id: str, target_sos_id: str, incident_id=Non
             logging.warning(f"Received RESPONDING from {responder_id} for inactive/invalid SOS {target_sos_id}.")
             return
         active_sos = entries[0]
+        if responder_id == target_sos_id:
+            _send_urgent(f"{core.PREFIX_BOT_RESPONSE} You can't acknowledge your own SOS; send OK to check in.",
+                         responder_id, is_drill(active_sos), active_sos)
+            return
         active_sos.setdefault("responding_list", [])
         already = responder_id in active_sos["responding_list"]
         if not already:
@@ -710,7 +787,7 @@ def handle_sos_responding(responder_id: str, target_sos_id: str, incident_id=Non
             active_sos.setdefault("response_times", {}).setdefault(responder_id, datetime.now(core.local_tz).isoformat())
             if responder_id in active_sos.get("acknowledged_by", []):
                 active_sos["acknowledged_by"].remove(responder_id)
-            gb_db.update_sos_log(active_sos["id"], active_sos)
+            _save_sos(active_sos["id"], active_sos)
 
     drill = is_drill(active_sos)
     if already:
@@ -724,7 +801,7 @@ def handle_sos_responding(responder_id: str, target_sos_id: str, incident_id=Non
     logging.info(update_msg)
 
     tagged, _ = get_sos_responders(active_sos["sos_type"], exclude={target_sos_id})
-    responders_to_notify = (_participants(active_sos) | tagged) - {responder_id, target_sos_id}
+    responders_to_notify = (_participants(active_sos) | tagged | set(active_sos.get("alerted") or [])) - {responder_id, target_sos_id}
     for r_id in responders_to_notify:
         _send_urgent(update_msg, r_id, drill, active_sos)
 
@@ -755,7 +832,7 @@ def handle_sos_checkin_response(sender_id: str) -> None:
             entry["last_checkin_time"] = now_iso
             entry["checkin_attempts"] = 0
             entry["escalated_unresponsive"] = False
-            gb_db.update_sos_log(entry["id"], entry)
+            _save_sos(entry["id"], entry)
     logging.info(f"Received check-in response from {sender_id}. Resetting attempt counter.")
     drill = is_drill(entries[0])
     _send_urgent(f"{core.PREFIX_BOT_RESPONSE} Check-in received. Your alert stays active until you send CLEAR.", sender_id, drill, entries[0])
@@ -764,7 +841,7 @@ def handle_sos_checkin_response(sender_id: str) -> None:
         entry = entries[0]
         tagged, _ = get_sos_responders(entry["sos_type"], exclude={sender_id})
         msg = f"[SOS UPDATE] {_name_of(sender_id)} has responded to check-in and is no longer unresponsive."
-        for r_id in (tagged | _participants(entry)) - {sender_id}:
+        for r_id in (tagged | _participants(entry) | set(entry.get("alerted") or [])) - {sender_id}:
             _send_urgent(msg, r_id, drill, entry)
 
 
@@ -787,10 +864,10 @@ def handle_sos_position_update(node_id: str, lat: float, lon: float) -> None:
             return
         entry["latitude"], entry["longitude"] = lat, lon
         entry["position_notified_ts"] = now_ts
-        gb_db.update_sos_log(entry["id"], entry)
+        _save_sos(entry["id"], entry)
 
     tagged, _ = get_sos_responders(entry["sos_type"], exclude={node_id})
-    recipients = (tagged | _participants(entry)) - {node_id}
+    recipients = (tagged | _participants(entry) | set(entry.get("alerted") or [])) - {node_id}
     msg = f"{core.PREFIX_SOS} [SOS LOCATION] {_name_of(node_id)}: {_location_text(lat, lon)}"
     logging.info(f"Updated SOS position for {node_id}; notifying {len(recipients)} responder(s).")
     for r_id in recipients:
@@ -807,9 +884,18 @@ def _distance_m(lat1, lon1, lat2, lon2):
     return 2 * r * math.asin(math.sqrt(a))
 
 
+def _has_qualified_response(entry):
+    allowed = set(entry.get("alerted") or [])
+    for tag in SOS_RESPONDER_TAGS + ("ADMIN",):
+        allowed |= _nodes_with_tag(tag)
+    allowed.discard(entry["node_id"])
+    return bool(_participants(entry) & allowed)
+
+
 def handle_active_sos_tasks(now: datetime) -> None:
+    _flush_memory_sos()
     with core.sos_log_lock:
-        active_sos_events = gb_db.load_active_sos_logs() or []
+        active_sos_events = _all_active_sos()
     with core.active_sos_nodes_lock:
         core.active_sos_nodes.clear()
         core.active_sos_nodes.update(e.get("node_id") for e in active_sos_events if e.get("node_id"))
@@ -831,8 +917,7 @@ def handle_active_sos_tasks(now: datetime) -> None:
         changes = {}
         read_checkin_time = active_sos.get("last_checkin_time")
         if (
-            not active_sos.get("acknowledged_by")
-            and not active_sos.get("responding_list")
+            not _has_qualified_response(active_sos)
             and not active_sos.get("escalated_no_ack", False)
         ):
             sos_start_time = datetime.fromisoformat(active_sos["timestamp"])
@@ -854,7 +939,7 @@ def handle_active_sos_tasks(now: datetime) -> None:
                         logging.warning(f"SOS user {active_sos['node_id']} is UNRESPONSIVE. Escalating alert.")
                         sender_name = active_sos.get("user_info", {}).get("name", active_sos["node_id"])
                         tagged, _ = get_sos_responders(active_sos["sos_type"], exclude={active_sos["node_id"]})
-                        responders_to_notify = (_participants(active_sos) | tagged) - {active_sos["node_id"]}
+                        responders_to_notify = (_participants(active_sos) | tagged | set(active_sos.get("alerted") or [])) - {active_sos["node_id"]}
                         escalation_msg = f"[SOS ESCALATION] User {sender_name} is UNRESPONSIVE. Last check-in failed."
                         for r_id in responders_to_notify:
                             _send_urgent(escalation_msg, r_id, drill, active_sos)
@@ -881,4 +966,4 @@ def handle_active_sos_tasks(now: datetime) -> None:
                 # The user checked in while we were working: keep their reply.
                 changes = {k: v for k, v in changes.items() if k not in checkin_keys}
             current.update(changes)
-            gb_db.update_sos_log(current["id"], current)
+            _save_sos(current["id"], current)

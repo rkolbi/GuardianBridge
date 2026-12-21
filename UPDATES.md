@@ -1,5 +1,16 @@
 ## GuardianBridge v1.6 "Vigil"
 
+### December 21, 2026 · SOS safety and delivery
+
+- An SOS sender cannot acknowledge their own alert. Only responders, admins and originally
+  alerted contacts stop the ACK timeout escalation.
+- Personal contacts receive repeat updates, unresponsive escalations and stand-down notices.
+  Personal email is queued even when system SOS email is disabled.
+- Welfare HELP accepts details and creates the incident before marking the response. If the
+  incident cannot be saved, the dispatcher sends from memory and retries persistence.
+- SOS emails are processed before ordinary queued mail, in arrival order within each priority.
+
+
 ### December 20, 2026 · Weak stations no longer read as "No station"
 
 Restart the NOAA receiver (`guardianbridge-noaa`).

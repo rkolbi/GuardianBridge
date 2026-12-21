@@ -327,10 +327,13 @@ def _queue_failed_dm(destination_id, text, meta=None, journal_id=None) -> None:
     meta carries what earlier tries knew: first_queued (kept, so the message still expires
     FAILED_DM_MAX_AGE_SECONDS after it first failed), attempts and priority.
     """
+    from .mesh_insights import history_id
     meta = meta if isinstance(meta, dict) else {}
     attempts = int(meta.get("attempts") or 0)
     if attempts >= FAILED_DM_MAX_ATTEMPTS:
         logging.warning(f"Giving up on DM to {destination_id} after {attempts} retries: '{str(text)[:60]}'")
+        from .mesh_insights import history_event
+        history_event(journal_id, "gave_up")
         core.record_delivery_result("gave_up")
         _forget_journaled(journal_id)
         return
@@ -350,6 +353,7 @@ def _queue_failed_dm(destination_id, text, meta=None, journal_id=None) -> None:
                     "attempts": attempts,
                     "priority": bool(meta.get("priority")),
                     "scope": scope,
+                    "_history_id": history_id(journal_id),
                 })
             if journal_id is not None:
                 gb_db.delete_outgoing_mesh(journal_id)
@@ -564,6 +568,8 @@ def _radio_send_locked(kwargs: Dict[str, Any], retry_on_fail, wait_seq=None) -> 
                 channelIndex=kwargs.get("channelIndex", 0),
             )
             _remember_packet_id(retry_on_fail, packet)
+            from .mesh_insights import history_event
+            history_event(retry_on_fail.get("journal_id") if isinstance(retry_on_fail, dict) else None, "awaiting_ack")
             return True
     iface.sendText(**kwargs)
     return False
@@ -658,6 +664,8 @@ def process_delivery_events(now=None) -> None:
             break
         meta = retry_on_fail if isinstance(retry_on_fail, dict) else {}
         jid = meta.get("journal_id")
+        from .mesh_insights import history_event
+        history_event(jid, {"delivered": "destination_ack", "implicit": "relay_heard", "failed": "failed_attempt"}.get(result, result), error_reason)
         if result == "delivered" and destination_id:
             # The destination itself confirmed: it is reachable right now.
             with core.node_last_heard_cache_lock:
@@ -679,7 +687,7 @@ def process_delivery_events(now=None) -> None:
             core.note_radio_rx()
         if result == "failed":
             logging.warning(f"DM to {destination_id} was not delivered ({error_reason}).")
-            if retry_on_fail:
+            if retry_on_fail and meta.get("retry_enabled", True):
                 try:
                     _queue_failed_dm(destination_id, text, meta, jid)
                 except Exception:
@@ -691,6 +699,8 @@ def process_delivery_events(now=None) -> None:
 
     # Drain confirmations before expiring attempts, including those from a previous process.
     for jid, payload in gb_db.expired_mesh_acks(time.time()):
+        from .mesh_insights import history_event
+        history_event(jid, "ack_timeout")
         _queue_failed_dm(payload["destinationId"], payload["text"], {
             "scope": payload.get("_scope"),
             "priority": payload.get("_priority"),
@@ -734,6 +744,7 @@ def _send_one(kwargs: Dict[str, Any], consecutive_radio_failures: int) -> int:
     retry_packet = dict(kwargs)
     first_queued = retry_packet.get("_first_queued") or retry_packet.get("_queued_at") or time.time()
     journal_id = kwargs.pop("_journal_id", None)
+    kwargs.pop("_history_id", None)
     queued_at = kwargs.pop("_queued_at", None)
     paced_mark = kwargs.pop("_paced_mark", None)  # never passed on to the radio library
     warn_queue_wait = bool(kwargs.pop("_warn_queue_wait", True))
@@ -777,18 +788,24 @@ def _send_one(kwargs: Dict[str, Any], consecutive_radio_failures: int) -> int:
     if core.iface:
         try:
             wait_seq = _next_wait_seq()
-            tracked = _radio_send(kwargs, retry_meta if retry_on_fail else False, wait_seq)
+            retry_meta["retry_enabled"] = retry_on_fail
+            tracked = _radio_send(kwargs, retry_meta, wait_seq)
             if tracked is None:
                 _forget_journaled(journal_id)
                 return consecutive_radio_failures
             consecutive_radio_failures = 0
             logging.info(f"Sent: '{text}' -> {destination_id or 'Broadcast'}")
+            if not tracked:
+                from .mesh_insights import history_event
+                history_event(journal_id, "radio_accepted", "No destination acknowledgment requested")
         except Exception as e:
             is_radio_io_error = not _is_message_error(e)
             if is_radio_io_error:
                 logging.error(f"Radio I/O error sending message to {destination_id or 'Broadcast'}: {e}", exc_info=True)
             else:
                 logging.warning(f"Failed to send message to {destination_id or 'Broadcast'}: {e}.")
+            from .mesh_insights import history_event
+            history_event(journal_id, "send_error", str(e))
             core.record_delivery_result("failed")
             # A message the radio refuses as too big would be refused again: do not retry it.
             if destination_id and retry_on_fail and "too big" not in str(e).lower():
@@ -931,6 +948,7 @@ def retry_queued_messages_for_node(node_id: str) -> None:
                     _retry_batch=batch,
                     _scope=msg.get("scope"),
                     priority=bool(msg.get("priority")),  # SOS retries go ahead of routine traffic
+                    _history_id=msg.get("_history_id"),
                     _first_queued=msg.get("timestamp"),
                     _attempts=int(msg.get("attempts") or 0) + 1,
                 )
@@ -1018,6 +1036,12 @@ def on_meshtastic_message(packet: Dict[str, Any], interface: Any) -> None:
 
         clock.note_mesh_time(packet.get("rxTime"), received_at)
 
+    if portnum in ("TELEMETRY_APP", "NEIGHBORINFO_APP", "TRACEROUTE_APP"):
+        payload = decoded.get("payload")
+        if isinstance(payload, bytes) and len(payload) <= 4096:
+            core.inbound_queue.put(("mesh_observation", sender, portnum, payload))
+        return
+
     if portnum == "POSITION_APP":
         with core.active_sos_nodes_lock:
             wanted = sender in core.active_sos_nodes
@@ -1055,6 +1079,9 @@ def process_inbound(item) -> None:
             logging.error(f"Could not log incoming message from {item[1]}: {e}")
     elif kind == "retry":
         retry_queued_messages_for_node(item[1])
+    elif kind == "mesh_observation":
+        from .mesh_insights import handle_packet
+        handle_packet(item[1], item[2], item[3])
     elif kind == "position":
         _handle_position_packet(item[1], item[2])
     else:
