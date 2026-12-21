@@ -1,5 +1,14 @@
 ## GuardianBridge v1.6 "Vigil"
 
+### December 21, 2026 · Operator feedback and state saving
+
+- ACTIVE now shows the incident ID used for ACK and RESPONDING.
+- The weather light respects the configured stale age.
+- Weather state saves now sync to storage before reporting success.
+- Email reply instructions show the configured length limit.
+- Updated recovery and settings guidance.
+
+
 ### December 21, 2026 · Settings and backup safety
 
 - Invalid numeric and boolean settings now produce warnings and use defaults.

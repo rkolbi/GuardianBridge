@@ -1,6 +1,6 @@
 # GuardianBridge settings reference
 
-Every setting lives in `/opt/GuardianBridge/.env` as `NAME=value`, one per line. **MAP > Settings** edits the ones marked *MAP*. Change anything else in the file itself, for example with `sudo nano /opt/GuardianBridge/.env`. A setting left out uses the default shown here.
+Every setting lives in `/opt/GuardianBridge/.env` as `NAME=value`, one per line. **MAP > Settings** edits the ones marked *MAP*. Change anything else in the file itself, for example with `sudo nano /opt/GuardianBridge/.env`. Omitted settings generally use the defaults below. Some values are clamped or normalized; blank values may disable a schedule or select automatic behaviour. See the individual setting descriptions.
 
 After changing `.env` by hand, restart the dispatcher (MAP > Settings > **Restart dispatcher**, or `sudo systemctl restart guardianbridge`). Check for an active SOS first. Cron jobs pick the change up on their next run, and the NOAA receiver re-reads its own settings by itself.
 
@@ -29,7 +29,7 @@ blank or invalid times are skipped, with a warning for invalid values.
 | Setting | Default | MAP | What it does |
 |---|---|---|---|
 | `ADMIN_USERNAME` | (none) | | MAP sign-in name. The installer sets it. |
-| `ADMIN_PASSWORD_HASH` | (none) | | PHP `password_hash()` value for the MAP password. The installer sets it; to change the password, generate a new hash (MAP > Settings shows the command, `php -r "echo password_hash('…', PASSWORD_DEFAULT);"`) and replace this value in `.env`. MAP has no form that changes it. |
+| `ADMIN_PASSWORD_HASH` | (none) | | PHP `password_hash()` value for the MAP password. The installer sets it; to change the password, generate a new hash (MAP > Settings shows the command, `printf '%s' "$GB_PASSWORD" | php -r 'echo password_hash(stream_get_contents(STDIN), PASSWORD_DEFAULT), PHP_EOL;'`) and replace this value in `.env`. MAP has no form that changes it. |
 | `POLLING_INTERVAL_MS` | 5000 | MAP | How often MAP and MOP fetch status and the map, in milliseconds (minimum 1000). |
 | `CHAT_POLLING_INTERVAL_MS` | 1000 | MAP | How often the chat view checks for new messages, in milliseconds (minimum 500). |
 | `STALE_NODE_MINUTES` | 120 | MAP | A radio not heard for this long is shown as stale. |
@@ -131,7 +131,7 @@ The receiver is tested with an **RTL-SDR Blog V3** dongle. It tunes one of the s
 | `IMAP_SERVER`, `IMAP_PORT` | (none), 993 | MAP | Incoming mail server. |
 | `SMTP_SERVER`, `SMTP_PORT` | IMAP server, 587 | MAP | Outgoing mail server. |
 | `TRASH_FOLDER_NAME` | Trash | MAP | Mail folder that handled emails are moved to, such as `[Gmail]/Trash`. |
-| `MAX_EMAIL_BODY_LEN` | 200 | MAP | Longest email body relayed to the mesh. |
+| `MAX_EMAIL_BODY_LEN` | 200 | MAP | Maximum email body length used for relays in both directions; radio payload limits can be smaller. |
 | `EMAIL_RATE_LIMIT_MAX` | 6 | MAP | Emails one sender may send within the window. 0 turns the limit off. |
 | `EMAIL_RATE_LIMIT_WINDOW_SECONDS` | 300 | MAP | Length of that window. |
 | `OUTGOING_EMAIL_QUARANTINE_MAX` | 500 | MAP | Most rows kept in the outgoing email quarantine (emails with an invalid address). |

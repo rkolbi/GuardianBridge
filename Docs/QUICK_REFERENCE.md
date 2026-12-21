@@ -22,13 +22,13 @@ The gateway contacts configured community responders. A radio receipt does not e
 
 ## From a responder’s radio
 
-An alert from Ann ends with **[#42]**. The first row of `active` might say “1. SOS from Ann”. Use **42** for both commands below.
+An alert from Ann ends with **[#42]**. The `active` list shows “#42 SOS from Ann”. Use **42** for both commands below.
 
 | Command | Meaning |
 |---|---|
 | `ACK 42` | I have seen incident #42. |
 | `RESPONDING 42` | I am responding to incident #42. |
-| `active` | Review senders and responders. The row numbers can change. |
+| `active` | Review senders and responders. Incident IDs remain fixed. |
 
 With several incidents open, `ACK` or `RESPONDING` alone returns a menu with IDs. With just one open, the command acts immediately. If an ID has expired, refresh the incident list and verify the sender. Never substitute the current row number.
 
@@ -48,3 +48,7 @@ The **Weather radio** button in either MAP or MOP lets a signed-in operator list
 - The confirmation deadline is 180 seconds. Retryable messages can be attempted up to five more times within 12 hours of the first failure. A lost receipt can cause a duplicate.
 
 [System guide](../README.md) · [Operator runbook](OPERATOR_RUNBOOK.md)
+
+## Email quarantine
+
+In MAP > Actions, open **Emails that could not be sent (quarantine)**. Check the reason and confirm the correct address with the recipient before sending a new message. Export the record if needed; clearing quarantine does not resend it.

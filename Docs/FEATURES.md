@@ -109,7 +109,7 @@ Every command below is sent as a **direct message to the gateway node** (in the 
 
 ##### Choosing the right incident
 
-Suppose the first line of `active` reads “1. SOS from Ann” and Ann’s alert shows **[#42]**. Send `ACK 42` to acknowledge or `RESPONDING 42` when you are on the way. The **1** is a list position. Use the ID after **#**, even when an earlier incident has closed. With several incidents open, bare `ACK` returns the ID menu. With one open, bare `ACK` acknowledges it immediately. If an ID is rejected, refresh the panel and verify the sender before replying.
+Suppose the first line of `active` reads “#42 SOS from Ann” and Ann’s alert shows **[#42]**. Send `ACK 42` to acknowledge or `RESPONDING 42` when you are on the way. The **42** is the incident ID. Use the ID after **#**, even when an earlier incident has closed. With several incidents open, bare `ACK` returns the ID menu. With one open, bare `ACK` acknowledges it immediately. If an ID is rejected, refresh the panel and verify the sender before replying.
 
 A real SOS during a drill closes the drill and starts a separate live incident. Responders must acknowledge the new incident. MAP and MOP bind clearance to the displayed incident ID, so an outdated request cannot clear a replacement alert.
 

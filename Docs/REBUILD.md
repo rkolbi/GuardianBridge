@@ -103,6 +103,11 @@ or the map shows without background tiles.
 
 Before starting, review the recovered database offline. Use the read-only checks in the [upgrade checklist](Guide%20to%20Deploying%20GuardianBridge.md). Reconcile active incidents, old email, pending command jobs, radio messages and welfare checks with the shift log. A restored queue can replay messages. Keep the original radio configuration backup separate. Connect the intended radio before enabling the dispatcher.
 
+**After a power loss:** Check the dispatcher heartbeat and radio reception, verify
+active incidents with the shift log, and inspect pending queues (saved messages
+may replay). Check the system clock and confirm the backup drive is mounted.
+
+
 Confirm the copied service units use the restored interpreter and account. Merge the crontab with any existing jobs on a repurposed host. The example assumes a fresh host.
 
 ```bash

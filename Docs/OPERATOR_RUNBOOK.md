@@ -65,6 +65,11 @@ Log in on the server (keyboard and screen, or `ssh` from the LAN), then:
 | Service status | `systemctl status guardianbridge guardianbridge-noaa` |
 | Server rebooted / power returned | Nothing to do: everything starts automatically. Admins get a "Gateway started" message: "after a normal stop" (restart, update or reboot), "after: <reason>" (it restarted itself), or "with no recorded stop" (power loss or crash). |
 
+**After a power loss:** Check the dispatcher heartbeat and radio reception, verify
+active incidents with the shift log, and inspect pending queues (saved messages
+may replay). Check the system clock and confirm the backup drive is mounted.
+
+
 The dispatcher **restarts itself** if it crashes, loses the radio, or stops responding
 (systemd watchdog, within about 2 minutes). The dispatcher restores eligible unsent messages and retains pending confirmation deadlines. Repeated restarts are reported to admins in one message.
 

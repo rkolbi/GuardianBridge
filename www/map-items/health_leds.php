@@ -118,13 +118,24 @@ function gb_health_leds($data_dir, $status, $maintenance = null, $now = null) {
     }
 
     // Weather: how fresh the NWS weather data is.
+    $wx_limit = 7200;
+    $config = @file(dirname($data_dir) . '/.env', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+    foreach ($config ?: [] as $line) {
+        if (preg_match('/^\s*WEATHER_DATA_MAX_AGE_MINUTES\s*=\s*(.*?)\s*$/', $line, $match)) {
+            $minutes = trim($match[1], " \"'");
+            if (is_numeric($minutes) && (float)$minutes > 0) {
+                $wx_limit = (float)$minutes * 60;
+            }
+            break;
+        }
+    }
     $wx_file = $data_dir . '/weather_current.json';
     $wx_age = is_file($wx_file) ? max(0, $now - (int)@filemtime($wx_file)) : null;
     if ($wx_age === null) {
         $leds[] = $led('weather', 'Weather', 'off', 'No data', 'No weather data downloaded yet.', 'status', 'weather-card');
     } else {
-        $leds[] = $led('weather', 'Weather', $wx_age < 7200 ? 'ok' : 'warn', $wx_age < 7200 ? 'Current' : 'Old',
-            'Weather data updated ' . $ago($wx_age) . ($wx_age >= 7200 ? ' (needs internet).' : '.'), 'status', 'weather-card');
+        $leds[] = $led('weather', 'Weather', $wx_age < $wx_limit ? 'ok' : 'warn', $wx_age < $wx_limit ? 'Current' : 'Old',
+            'Weather data updated ' . $ago($wx_age) . ($wx_age >= $wx_limit ? ' (needs internet).' : '.'), 'status', 'weather-card');
     }
 
     // Backups: newest database backup and the daily restore test.

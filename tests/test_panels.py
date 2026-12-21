@@ -505,6 +505,24 @@ class PanelRenderTests(unittest.TestCase):
         self.assertTrue(self._json("map-items/api_get_dashboard.php")["system_health"]["radio_connected"])
         self.assertIn("Radio: connected", self.render("map.php"))
 
+    def test_weather_light_respects_max_age(self):
+        env = self.base / ".env"
+        old = env.read_bytes() if env.exists() else None
+        self.addCleanup(lambda: env.write_bytes(old) if old is not None else env.unlink(missing_ok=True))
+        env.write_text("WEATHER_DATA_MAX_AGE_MINUTES=10\n")
+        data = self.base / "data"
+        wx = data / "weather_current.json"
+        previous = wx.read_bytes() if wx.exists() else None
+        self.addCleanup(lambda: wx.write_bytes(previous) if previous is not None else wx.unlink(missing_ok=True))
+        wx.write_text("{}")
+        now = time.time()
+        os.utime(wx, (now - 900, now - 900))
+        result = self._php_eval(
+            f"require {json.dumps(str(self.www / 'map-items/health_leds.php'))};"
+            f"$leds = gb_health_leds({json.dumps(str(data))}, []);"
+            "foreach ($leds as $l) if ($l['key'] === 'weather') echo $l['state'];")
+        self.assertEqual(result, "warn")
+
     def test_active_weather_alerts_shown_under_the_lights(self):
         """Every active alert (NWS and NOAA radio) under the health lights; expired ones never."""
         data = self.base / "data"

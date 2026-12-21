@@ -256,6 +256,11 @@ GuardianBridge has a core dispatcher package and supporting services. The dispat
 `gb_db.py`
 - SQLite access layer for high-traffic data.
 
+Weather alert state saves request durable writes: the temporary file is synced,
+replaced, and its directory synced. Other JSON saves retain the default
+non-syncing behavior. A failed save returns false; a directory sync failure can
+occur after replacement.
+
 ## Data Flow
 
 1. `meshtastic_dispatcher.py` starts the dispatcher, initializes Meshtastic, and launches periodic tasks.

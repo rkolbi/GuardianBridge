@@ -470,7 +470,7 @@ def _handle_new_alert_broadcast(now: datetime = None) -> None:
             if to_send:
                 # A new alert was just sent: the next reminder is due one interval from now.
                 core.dispatcher_state["last_nws_alert_reminder"] = (now or datetime.now(core.local_tz)).isoformat()
-            core.save_json(settings.DISPATCHER_STATE_FILE, core.dispatcher_state)
+            core.save_json(settings.DISPATCHER_STATE_FILE, core.dispatcher_state, durable=True)
     _send_ended_notices()
 
 
@@ -506,7 +506,7 @@ def _send_ended_notices() -> None:
         with core.dispatcher_state_lock:
             core.dispatcher_state["alert_ended_pending"] = [
                 p for p in core.dispatcher_state.get("alert_ended_pending") or [] if tuple(p) not in done]
-            core.save_json(settings.DISPATCHER_STATE_FILE, core.dispatcher_state)
+            core.save_json(settings.DISPATCHER_STATE_FILE, core.dispatcher_state, durable=True)
 
 
 # ---- SUPPRESS / UNSUPPRESS: a member stops the repeats of the alerts active now -------------
@@ -527,7 +527,7 @@ def _suppressed_snapshot() -> Dict[str, Any]:
 def _save_suppressed(snapshot: Dict[str, Any]) -> None:
     with core.dispatcher_state_lock:
         core.dispatcher_state["alert_suppressed"] = snapshot
-        core.save_json(settings.DISPATCHER_STATE_FILE, core.dispatcher_state)
+        core.save_json(settings.DISPATCHER_STATE_FILE, core.dispatcher_state, durable=True)
 
 
 def _close_suppressions(active_headlines, alerts):
@@ -616,7 +616,7 @@ def handle_periodic_weather_broadcasts(now: datetime, initial_broadcast: bool = 
         )
         with core.dispatcher_state_lock:
             core.dispatcher_state["last_weather_update"] = now.isoformat()
-            core.save_json(settings.DISPATCHER_STATE_FILE, core.dispatcher_state)
+            core.save_json(settings.DISPATCHER_STATE_FILE, core.dispatcher_state, durable=True)
 
 
 def handle_daily_forecasts(now: datetime) -> None:
@@ -666,7 +666,7 @@ def handle_daily_forecasts(now: datetime) -> None:
         )
         with core.dispatcher_state_lock:
             core.dispatcher_state[f"forecast_{time_str}_sent_date"] = str(now.date())
-            core.save_json(settings.DISPATCHER_STATE_FILE, core.dispatcher_state)
+            core.save_json(settings.DISPATCHER_STATE_FILE, core.dispatcher_state, durable=True)
 
 
 def handle_nws_alert_broadcasts(now: datetime) -> None:
@@ -705,7 +705,7 @@ def handle_nws_alert_broadcasts(now: datetime) -> None:
             with core.dispatcher_state_lock:
                 core.dispatcher_state["last_nws_alert_reminder"] = now.isoformat()
                 core.dispatcher_state["alert_sent_at"] = times_snapshot
-                core.save_json(settings.DISPATCHER_STATE_FILE, core.dispatcher_state)
+                core.save_json(settings.DISPATCHER_STATE_FILE, core.dispatcher_state, durable=True)
 
 
 def handle_custom_broadcasts(now: datetime) -> None:

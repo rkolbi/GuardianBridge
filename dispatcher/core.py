@@ -288,14 +288,25 @@ def load_json(path):
     return None
 
 
-def save_json(path, data):
+def save_json(path, data, durable=False):
     try:
         temp_filepath = path + ".tmp"
         with open(temp_filepath, "w") as f:
             json.dump(data, f, indent=2)
+            if durable:
+                f.flush()
+                os.fsync(f.fileno())
         os.replace(temp_filepath, path)
+        if durable:
+            directory = os.open(os.path.dirname(os.path.abspath(path)), os.O_RDONLY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+        return True
     except Exception as e:
         logging.error(f"Error saving JSON to {path}: {e}")
+        return False
 
 
 def enqueue_command(sender, text, enqueued_at=None):

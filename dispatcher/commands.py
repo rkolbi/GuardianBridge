@@ -640,8 +640,10 @@ def _cmd_unsuppress(sender: str, args: str) -> str:
 
 
 def _cmd_sos_status(sender: str, args: str):
+    from .sos import _all_active_sos   # includes an SOS held in memory while the database is down
+
     with core.sos_log_lock:
-        active_sos_events = gb_db.load_active_sos_logs() or []
+        active_sos_events = _all_active_sos()
 
     if not active_sos_events:
         return "No active SOS alerts at this time."
@@ -655,7 +657,9 @@ def _cmd_sos_status(sender: str, args: str):
             ]
             responding_str = ", ".join(responding_names) if responding_names else "None"
             label = f"{sos['sos_type']} TEST" if sos.get("drill") else sos["sos_type"]
-            response_parts.append(f"{i}. {label} from {sender_name} (Responding: {responding_str})")
+            # The incident number (the one ACK and the MAP use); a temporary negative id is not shown.
+            number = f"#{sos['id']}" if (sos.get("id") or 0) > 0 else f"{i}."
+            response_parts.append(f"{number} {label} from {sender_name} (Responding: {responding_str})")
 
     return "\n".join(response_parts)
 

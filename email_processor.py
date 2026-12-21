@@ -598,7 +598,7 @@ def send_pending_outgoing_emails():
                             f"    (Alternatively, you may use the user's name: {sender_name})\n"
                             f"    Body: Type your reply in the message body and send.\n\n"
                             f"Important Notes:\n"
-                            f"- Your entire message\u2014including your email address\u2014must be no more than 190 characters.\n"
+                            f"- Your entire message\u2014including your email address\u2014must be no more than {settings.MAX_EMAIL_BODY_LEN} characters.\n"
                             f"- GuardianBridge automated processing is currently in beta. Do not use it for critical or time-sensitive communication."
                         )
                         full_body = f"{header}{original_body}{footer}"

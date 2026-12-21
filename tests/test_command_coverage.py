@@ -76,8 +76,8 @@ class MeshCommandTests(CommandTestBase):
         self.gb_db.insert_sos_log(entry)
         self.gb_db.insert_sos_log(dict(entry, sos_type="SOSM", node_id=ADMIN, drill=True, responding_list=[]))
         reply = self.say(USER, "alertstatus")
-        self.assertIn("1. SOSF from Otto (Responding: Una, !unknown1)", reply)
-        self.assertIn("2. SOSM TEST from Ada (Responding: None)", reply)
+        self.assertIn("#1 SOSF from Otto (Responding: Una, !unknown1)", reply)
+        self.assertIn("#2 SOSM TEST from Ada (Responding: None)", reply)
 
     def test_email_blocklist_is_admin_only(self):
         blocklist = self.dispatcher.settings.EMAIL_BLOCKLIST_FILE
