@@ -27,9 +27,9 @@ class ContactsAndEmailTests(tr.DispatcherReviewTests):
         self._patch(self.health, "send_meshtastic_message", lambda text, **kw: self.admin_mesh.append(text))
         self._patch(self.health, "queue_email_task", lambda task: self.admin_email.append(task))
         self.settings = self.dispatcher.settings
-        self.settings.ADMIN_ALERT_EMAILS = ["ops@example.org"]
-        self.settings.EMAIL_USER = "gw@example.org"
-        self.settings.SMTP_SERVER = "smtp.example.org"
+        self.settings.ADMIN_ALERT_EMAILS = ["ops@example.com"]
+        self.settings.EMAIL_USER = "gw@example.com"
+        self.settings.SMTP_SERVER = "smtp.example.com"
         self._patch(self.health, "internet_state", lambda: "up")
 
     def _queued(self):
@@ -98,7 +98,7 @@ class ContactsAndEmailTests(tr.DispatcherReviewTests):
         self.assertTrue(any("Email sending is working again" in t for t in self.admin_mesh))
 
     def test_stuck_queue_and_stale_processor_detected(self):
-        self.gb_db.add_outgoing_email({"recipient": "x@example.org", "subject": "s", "body": "b"})
+        self.gb_db.add_outgoing_email({"recipient": "x@example.com", "subject": "s", "body": "b"})
         with self.gb_db._conn() as conn:
             conn.execute("UPDATE outgoing_emails SET created_at = ?", (int(time.time()) - 3600,))
         Path(self.settings.EMAIL_PROCESSOR_LASTRUN_FILE).touch()
@@ -118,14 +118,14 @@ class ContactsAndEmailTests(tr.DispatcherReviewTests):
         self.assertEqual(self.admin_mesh, [])
 
     def test_email_test_command_queues_to_admins(self):
-        self._set_subscribers({"!adm": {"name": "Ada", "tags": ["ADMIN"], "email": "ada@example.org"}})
+        self._set_subscribers({"!adm": {"name": "Ada", "tags": ["ADMIN"], "email": "ada@example.com"}})
         started = []
         self._patch(self.commands, "_start_background_script", lambda script: started.append(script) or True)
         queued = []
         self._patch(self.commands, "queue_email_task", lambda task: queued.append(task))
         status, details = self.commands._execute_command_payload({"command": "email_test", "requested_by_actor": "admin"}, "t")
         self.assertEqual(details["recipients"], 2)
-        self.assertEqual(sorted(t["recipient"] for t in queued), ["ada@example.org", "ops@example.org"])
+        self.assertEqual(sorted(t["recipient"] for t in queued), ["ada@example.com", "ops@example.com"])
         self.assertTrue(all(t["is_system"] for t in queued))
         self.assertEqual(started, ["email_processor.py"])
 

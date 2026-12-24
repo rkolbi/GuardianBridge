@@ -51,6 +51,13 @@ INCLUDE_PATHS = [
 ]
 EXCLUDE_DIR_NAMES = {"data", "AutoBackUp", "__pycache__", ".pytest_cache", ".git", ".idea", ".vscode"}
 EXCLUDE_SUFFIXES = {".pyc", ".pyo"}
+EXCLUDE_RELEASE_PATHS = {
+    "Docs/COLLABORATIVE_REPAIR.md",
+    "scripts/guardianbridge_automation.sh",
+    "scripts/guardianbridge_collaborate.py",
+    "scripts/guardianbridge_review.sh",
+    "scripts/guardianbridge_two_hour.sh",
+}
 
 
 def _timestamp() -> str:
@@ -69,6 +76,8 @@ def _sha256_file(path: Path) -> str:
 
 
 def _should_exclude(path: Path) -> bool:
+    if path.as_posix() in EXCLUDE_RELEASE_PATHS:
+        return True
     for part in path.parts:
         if part in EXCLUDE_DIR_NAMES:
             return True

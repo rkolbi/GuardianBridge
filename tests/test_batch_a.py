@@ -23,7 +23,7 @@ class BatchATests(tr.DispatcherReviewTests):
                 state.clear()
                 self.addCleanup(state.clear)
         self._set_subscribers({
-            "!sender": {"name": "Sender", "sos_notify": "!friend, family@example.org"},
+            "!sender": {"name": "Sender", "sos_notify": "!friend, family@example.com"},
             "!medic": {"name": "Medic", "tags": ["SOSM"]},
             "!admin": {"name": "Admin", "tags": ["ADMIN"]},
             "!friend": {"name": "Friend"},
@@ -71,8 +71,8 @@ class BatchATests(tr.DispatcherReviewTests):
 
     def test_real_email_queue_sends_personal_contacts_when_disabled(self):
         with mock.patch.object(email_queue.settings, "SOSM_EMAIL_ENABLED", False):
-            email_queue.queue_sos_email_notification("SOSM", "Alert", "Body", {"family@example.org"})
-        self.assertEqual([m["recipient"] for m in self.gb_db.fetch_outgoing_emails()], ["family@example.org"])
+            email_queue.queue_sos_email_notification("SOSM", "Alert", "Body", {"family@example.com"})
+        self.assertEqual([m["recipient"] for m in self.gb_db.fetch_outgoing_emails()], ["family@example.com"])
 
     def test_personal_contacts_receive_updates_unresponsive_and_standdown(self):
         self.incident()
@@ -89,7 +89,7 @@ class BatchATests(tr.DispatcherReviewTests):
         with mock.patch.object(self.sos, "queue_sos_email_notification") as queue:
             self.sos.handle_sos_clear("!sender")
         self.assertIn("!friend", self._recipients("STAND DOWN"))
-        self.assertEqual(set(queue.call_args.kwargs["extra_recipients"]), {"family@example.org"})
+        self.assertEqual(set(queue.call_args.kwargs["extra_recipients"]), {"family@example.com"})
 
     def test_welfare_help_with_details(self):
         welfare.start_welfare_check("!admin")

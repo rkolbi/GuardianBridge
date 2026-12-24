@@ -35,11 +35,11 @@ class SosContactTests(tr.DispatcherReviewTests):
         return {dest for dest, text in self.sent if dest not in (None, SENDER)}
 
     def test_email_node_id_and_username_contacts_are_all_alerted(self):
-        entry = self._sos("Mom@Example.org, !dddd4444, BOB")
+        entry = self._sos("Mom@example.com, !dddd4444, BOB")
         self.assertEqual(self._told(), {RESPONDER, "!dddd4444", "!bbbb2222"})  # usernames match any case
         self.assertEqual(set(entry["alerted"]), {RESPONDER, "!dddd4444", "!bbbb2222"})
         subject, body, extra = self.emails[-1]
-        self.assertEqual(extra, {"mom@example.org"})
+        self.assertEqual(extra, {"mom@example.com"})
         self.assertIn("SOSM from", subject)
         self.assertIn("Alice Example", body)
 
@@ -55,21 +55,21 @@ class SosContactTests(tr.DispatcherReviewTests):
 
     def test_contacts_are_reached_even_with_no_tagged_responders(self):
         self._patch(self.sos, "select_sos_recipients", lambda code, exclude=(): (set(), False, set()))
-        entry = self._sos("!dddd4444, family@example.org")
+        entry = self._sos("!dddd4444, family@example.com")
         self.assertIn("!dddd4444", self._told())
         self.assertEqual(entry["alerted"], ["!dddd4444"])
-        self.assertEqual(self.emails[-1][2], {"family@example.org"})
+        self.assertEqual(self.emails[-1][2], {"family@example.com"})
 
     def test_a_drill_reaches_contacts_marked_as_a_test(self):
         # An admin's "SOS TEST" runs a full drill: contacts are told, clearly marked as a test.
         self._patch(self.sos, "_is_admin", lambda node_id: True)
-        self.core.subscribers = {SENDER: {"name": "alice", "sos_notify": "!dddd4444, mom@example.org"}}
+        self.core.subscribers = {SENDER: {"name": "alice", "sos_notify": "!dddd4444, mom@example.com"}}
         self.sos.handle_sos_alert(SENDER, "SOSM", "TEST")
         self.assertIn("!dddd4444", self._told())
         subject, body, extra = self.emails[-1]
         self.assertTrue(subject.startswith("[TEST]"))
         self.assertIn("THIS IS A TEST DRILL", body)
-        self.assertEqual(extra, {"mom@example.org"})
+        self.assertEqual(extra, {"mom@example.com"})
 
 
 # Run only the tests above, not the shared base class's own tests again with these stubs.

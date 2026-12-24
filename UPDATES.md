@@ -1,5 +1,12 @@
 ## GuardianBridge v1.6 "Vigil"
 
+### December 24, 2026 · Release and recovery documentation
+
+- Release packages exclude private Claude/Codex collaboration files.
+- Manual systemd setup now installs and enables the dispatcher heartbeat check.
+- Placeholder email addresses use the reserved example.com domain.
+
+
 ### December 21, 2026 · Operator feedback and state saving
 
 - ACTIVE now shows the incident ID used for ACK and RESPONDING.

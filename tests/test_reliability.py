@@ -96,14 +96,14 @@ class ReliabilityTests(unittest.TestCase):
 
         # Admin panel adds Bob and edits Alice after the dispatcher cached subscribers.
         gb_db.upsert_subscriber("!bbbb0002", {"name": "Bob", "alerts": True})
-        gb_db.upsert_subscriber("!aaaa0001", {"name": "Alice", "alerts": True, "email": "a@example.org"})
+        gb_db.upsert_subscriber("!aaaa0001", {"name": "Alice", "alerts": True, "email": "a@example.com"})
 
         commands = self.dispatcher.commands
         commands._cmd_set_name("!cccc0003", "Carol")
 
         stored = gb_db.load_subscribers_dict()
         self.assertEqual(stored["!bbbb0002"]["name"], "Bob")
-        self.assertEqual(stored["!aaaa0001"].get("email"), "a@example.org")
+        self.assertEqual(stored["!aaaa0001"].get("email"), "a@example.com")
         self.assertEqual(stored["!cccc0003"]["name"], "Carol")
 
     def test_radio_command_keeps_admin_edit_to_same_subscriber(self):

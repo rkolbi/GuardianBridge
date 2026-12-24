@@ -231,7 +231,7 @@
             <div>
                 <label for="setting_ADMIN_ALERT_EMAILS" class="text-base font-semibold text-slate-200">Admin Notice Emails</label>
                 <p class="text-slate-400 text-sm mt-1 mb-3 max-w-3xl">Gateway health notices (restarts, internet lost/restored, NOAA receiver, errors, daily status) go to ADMIN-tagged subscribers by mesh and email. Add extra email addresses here.</p>
-                <input type="text" id="setting_ADMIN_ALERT_EMAILS" name="settings[ADMIN_ALERT_EMAILS]" value="<?= htmlspecialchars($all_settings['ADMIN_ALERT_EMAILS'] ?? '') ?>" placeholder="e.g., ops@example.org">
+                <input type="text" id="setting_ADMIN_ALERT_EMAILS" name="settings[ADMIN_ALERT_EMAILS]" value="<?= htmlspecialchars($all_settings['ADMIN_ALERT_EMAILS'] ?? '') ?>" placeholder="e.g., ops@example.com">
             </div>
             <div>
                 <label for="setting_ADMIN_HEARTBEAT_TIME" class="text-base font-semibold text-slate-200">Daily Status Time</label>

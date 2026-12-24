@@ -197,8 +197,10 @@ sudo mkdir -p /etc/systemd/system/guardianbridge.service.d
 sudo cp scripts/systemd/guardianbridge-reliability.conf /etc/systemd/system/guardianbridge.service.d/10-reliability.conf
 sudo cp scripts/systemd/guardianbridge-watchdog.conf /etc/systemd/system/guardianbridge.service.d/30-watchdog.conf
 sudo cp scripts/systemd/guardianbridge-{restart,radio-update}.{service,path} /etc/systemd/system/
+sudo install -m 0755 scripts/check_gateway_heartbeat.py /usr/local/bin/guardianbridge-check-heartbeat
+sudo cp scripts/systemd/guardianbridge-heartbeat-check.{service,timer} /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now guardianbridge.service guardianbridge-restart.path guardianbridge-radio-update.path
+sudo systemctl enable --now guardianbridge.service guardianbridge-restart.path guardianbridge-radio-update.path guardianbridge-heartbeat-check.timer
 ```
 
 ## 7. Scheduled jobs and external backup

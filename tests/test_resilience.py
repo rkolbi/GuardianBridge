@@ -298,11 +298,11 @@ class ResilienceTests(tr.DispatcherReviewTests):
     def test_sos_email_fallback_uses_general_list_and_admins(self):
         s = self.settings
         with mock.patch.multiple(
-            s, SOSM_EMAIL_ENABLED=False, SOSM_EMAIL_RECIPIENTS=[], SOS_EMAIL_ENABLED=True, SOS_EMAIL_RECIPIENTS=["ops@example.org"]
+            s, SOSM_EMAIL_ENABLED=False, SOSM_EMAIL_RECIPIENTS=[], SOS_EMAIL_ENABLED=True, SOS_EMAIL_RECIPIENTS=["ops@example.com"]
         ):
-            self._set_subscribers({"!admn": {"name": "Ada", "tags": ["ADMIN"], "email": "Ada@Example.org"}})
+            self._set_subscribers({"!admn": {"name": "Ada", "tags": ["ADMIN"], "email": "Ada@example.com"}})
             self.email_queue.queue_sos_email_notification("SOSM", "subj", "body", use_fallback=True)
-            self.assertEqual(sorted(e["recipient"] for e in self._emails()), ["ada@example.org", "ops@example.org"])
+            self.assertEqual(sorted(e["recipient"] for e in self._emails()), ["ada@example.com", "ops@example.com"])
             # Without fallback a disabled type still sends nothing (unchanged behaviour).
             sqlite3.connect(s.DB_PATH).execute("DELETE FROM outgoing_emails").connection.commit()
             self.email_queue.queue_sos_email_notification("SOSM", "subj", "body")
@@ -311,17 +311,17 @@ class ResilienceTests(tr.DispatcherReviewTests):
     # --- admin notifications -----------------------------------------------------
     def test_notify_admins_mesh_and_email_with_cooldown(self):
         self._set_subscribers({
-            "!admn": {"name": "Ada", "tags": ["admin"], "email": "ada@example.org"},
-            "!blk": {"name": "Bob", "tags": ["ADMIN"], "blocked": True, "email": "bob@example.org"},
+            "!admn": {"name": "Ada", "tags": ["admin"], "email": "ada@example.com"},
+            "!blk": {"name": "Bob", "tags": ["ADMIN"], "blocked": True, "email": "bob@example.com"},
             "!user": {"name": "Ann"},
         })
-        self.settings.ADMIN_ALERT_EMAILS = ["noc@example.org"]
+        self.settings.ADMIN_ALERT_EMAILS = ["noc@example.com"]
         self.assertTrue(self.health.notify_admins("x", "Disk low"))
         self.assertFalse(self.health.notify_admins("x", "Disk low"))  # throttled
         self.assertEqual([kw["destinationId"] for _, kw in self.mesh], ["!admn"])
         self.assertTrue(self.mesh[0][1]["priority"])
         emails = self._emails()
-        self.assertEqual(sorted(e["recipient"] for e in emails), ["ada@example.org", "noc@example.org"])
+        self.assertEqual(sorted(e["recipient"] for e in emails), ["ada@example.com", "noc@example.com"])
         self.assertTrue(all(e["is_system"] for e in emails))
 
     def test_internet_down_and_up_with_hysteresis(self):
@@ -509,7 +509,7 @@ class ResilienceTests(tr.DispatcherReviewTests):
         self.assertEqual(len(self.mesh), count)
 
     def test_daily_summary_once_per_day(self):
-        self._set_subscribers({"!admn": {"name": "Ada", "tags": ["ADMIN"], "email": "ada@example.org"}})
+        self._set_subscribers({"!admn": {"name": "Ada", "tags": ["ADMIN"], "email": "ada@example.com"}})
         self.settings.ADMIN_HEARTBEAT_TIME = "08:00"
         morning = datetime(2026, 12, 11, 8, 5, tzinfo=self.core.local_tz)
         self.assertTrue(self.health._heartbeat_due(morning))

@@ -488,6 +488,20 @@ class ReleasePackageTests(unittest.TestCase):
         self.assertIn("THIRD_PARTY_NOTICES.md", listed)
         self.assertIn("third_party", listed)
 
+    def test_private_collaboration_workflow_is_excluded(self):
+        spec = importlib.util.spec_from_file_location("build_release_artifact", ROOT / "scripts" / "build_release_artifact.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        private = (
+            "Docs/COLLABORATIVE_REPAIR.md",
+            "scripts/guardianbridge_automation.sh",
+            "scripts/guardianbridge_collaborate.py",
+            "scripts/guardianbridge_review.sh",
+            "scripts/guardianbridge_two_hour.sh",
+        )
+        self.assertTrue(all(mod._should_exclude(Path(path)) for path in private))
+        self.assertFalse(mod._should_exclude(Path("scripts/build_release_artifact.py")))
+
 
 class UnusedImportTests(unittest.TestCase):
     """A small stand-in for a linter (none is installed on the gateway): app modules import
